@@ -28,6 +28,32 @@ The scanner combines:
 Every claim keeps the exact evidence that produced it. Unknown observations are
 stored for catalog improvement rather than mislabeled as a provider.
 
+## Intelligence interface and exports
+
+Each saved domain starts with a compact summary of technologies, tracking,
+public exposure leads, subdomains, and scan freshness. Detailed evidence is
+separated into eight single-open categories:
+
+- Technologies
+- Tracking & Pixels
+- Exposure & Security
+- Subdomains & Certificates
+- Email & DNS
+- Website & History
+- Infrastructure & Registration
+- Changes & Scan Context
+
+Every category explains what the data means, why it matters, the evidence
+source, and the dates available for the finding. Raw DNS records and long value
+lists stay behind nested disclosures so they do not overwhelm the result.
+Public-path and CVE correlations are explicitly presented as review leads, not
+confirmed vulnerabilities.
+
+Each domain can be exported as complete JSON or a flattened CSV with category,
+status, severity, confidence, source, query, meaning, first-seen, last-seen,
+checked-at, and raw metadata columns. The inventory toolbar also exports every
+saved domain as one complete JSON file.
+
 ## Local development
 
 ```bash
@@ -48,8 +74,8 @@ npm run types
 
 Tests cover parsing, recursive SPF limits, staged reconnaissance, public-source
 fixtures, hostname-boundary rejection, evidence shape, private-network blocking,
-500-label coverage, website fingerprints, production build output, and product
-metadata.
+500-label coverage, website fingerprints, JSON/CSV export completeness and
+escaping, production build output, and product metadata.
 
 ## Why scans are staged
 

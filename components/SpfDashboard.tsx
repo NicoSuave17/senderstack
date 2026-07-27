@@ -4,16 +4,15 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   DomainInventoryItem,
   InventoryResponse,
-  InventoryTool,
 } from "@/lib/inventory";
-import type { SpfEvidence } from "@/lib/spf/catalog";
 import type { LearningCandidate } from "@/lib/learning";
-import type {
-  ReconResult,
-  ReconStageId,
-  TechnologyEvidence,
-} from "@/lib/recon/types";
+import type { ReconResult, ReconStageId } from "@/lib/recon/types";
 import { TECHNOLOGY_CATEGORIES } from "@/lib/recon/types";
+import {
+  DomainExportActions,
+  DomainIntelligence,
+  InventoryExportButton,
+} from "@/components/DomainIntelligence";
 
 const EMPTY_INVENTORY: InventoryResponse = {
   domains: [],
@@ -297,6 +296,7 @@ export function SpfDashboard() {
               {filteredDomains.length}{" "}
               {filteredDomains.length === 1 ? "domain" : "domains"}
             </span>
+            <InventoryExportButton inventory={inventory} />
           </div>
         ) : null}
 
@@ -621,115 +621,23 @@ function DomainCard({
           </div>
         </div>
 
-        <button
-          className="recheck-button"
-          disabled={checking}
-          onClick={onRecheck}
-          type="button"
-        >
-          <span aria-hidden="true">↻</span>
-          {checking ? "Scanning…" : "Recheck"}
-        </button>
+        <div className="domain-actions">
+          <DomainExportActions domain={domain} />
+          <button
+            className="recheck-button"
+            disabled={checking}
+            onClick={onRecheck}
+            type="button"
+          >
+            <span aria-hidden="true">↻</span>
+            {checking ? "Scanning…" : "Recheck"}
+          </button>
+        </div>
       </div>
 
       {recon ? <PostureStrip result={recon} /> : null}
 
-      <div className="tool-strip">
-        {domain.tools.length > 0 ? (
-          domain.tools.map((tool) => (
-            <div className="tool-card" key={tool.id}>
-              <span className="tool-monogram" aria-hidden="true">
-                {monogram(tool.name)}
-              </span>
-              <div>
-                <strong>{tool.name}</strong>
-                <span>
-                  {tool.category}
-                  {tool.severity ? ` · ${tool.severity}` : ""}
-                </span>
-                <small>Seen {formatDate(tool.firstSeenAt)}</small>
-              </div>
-            </div>
-          ))
-        ) : (
-          <p className="no-tools">
-            {domain.status === "error"
-              ? domain.lastError ?? "DNS lookup failed."
-              : "No catalogued technology was identified from DNS or the initial webpage."}
-          </p>
-        )}
-      </div>
-
-      <details className="evidence-drawer">
-        <summary>
-          <span>
-            View full evidence
-            <small>
-              {domain.lookupCount} DNS{" "}
-              {domain.lookupCount === 1 ? "question" : "questions"}
-            </small>
-          </span>
-          <span className="summary-plus" aria-hidden="true">
-            +
-          </span>
-        </summary>
-        <div className="evidence-body">
-          {domain.spfRecord ? (
-            <div className="evidence-block">
-              <h4>Published SPF record</h4>
-              <code className="record-code">{domain.spfRecord}</code>
-            </div>
-          ) : null}
-
-          {domain.tools.length > 0 ? (
-            <div className="evidence-block evidence-wide">
-              <h4>Identified technologies</h4>
-              <div className="tool-evidence-list">
-                {domain.tools.map((tool) => (
-                  <ToolEvidence key={tool.id} tool={tool} />
-                ))}
-              </div>
-            </div>
-          ) : null}
-
-          {recon ? <DnsRecordEvidence result={recon} /> : null}
-
-          {spf && spf.records.length > 1 ? (
-            <div className="evidence-block">
-              <h4>SPF path</h4>
-              <ol className="spf-path">
-                {spf.records.map((record) => (
-                  <li key={`${record.domain}-${record.depth}`}>
-                    <span>{record.depth}</span>
-                    <div>
-                      <strong>{record.domain}</strong>
-                      <code>{record.via}</code>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </div>
-          ) : null}
-
-          {spf &&
-          ((recon?.warnings.length ?? spf.warnings.length) > 0 ||
-            spf.unmatchedIncludes.length > 0) ? (
-            <div className="evidence-block evidence-notes">
-              <h4>Review notes</h4>
-              <ul>
-                {(recon?.warnings ?? spf.warnings).map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-                {spf.unmatchedIncludes.map((hostname) => (
-                  <li key={hostname}>
-                    Unmapped SPF include: <code>{hostname}</code>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          ) : null}
-        </div>
-      </details>
+      <DomainIntelligence domain={domain} result={recon} spf={spf} />
     </article>
   );
 }
@@ -826,192 +734,6 @@ function PostureItem({
   );
 }
 
-function ToolEvidence({ tool }: { tool: InventoryTool }) {
-  return (
-    <div className="tool-evidence">
-      <div>
-        <strong>{tool.name}</strong>
-        <p>{tool.description}</p>
-        <small>
-          First seen {formatDate(tool.firstSeenAt)} · Last seen{" "}
-          {formatDate(tool.lastSeenAt)}
-        </small>
-      </div>
-      <div className="evidence-tags">
-        {tool.evidence.map((item, index) => {
-          const normalized = normalizeEvidence(item);
-          return (
-            <code
-              key={`${normalized.label}-${normalized.value}-${index}`}
-              title={normalized.value}
-            >
-              {normalized.label}: {truncate(normalized.value, 72)}
-            </code>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
-function DnsRecordEvidence({ result }: { result: ReconResult }) {
-  const populated = result.records.foundation.filter(
-    (query) => query.records.length > 0,
-  );
-  return (
-    <>
-      <div className="evidence-block">
-        <h4>Core DNS records</h4>
-        <div className="dns-record-list">
-          {populated.map((query) => (
-            <div key={`${query.name}-${query.type}`}>
-              <strong>{query.type}</strong>
-              <span>
-                {query.records
-                  .map((record) => truncate(record.data, 90))
-                  .join(" · ")}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
-      <div className="evidence-block">
-        <h4>Mail security</h4>
-        <div className="dns-record-list">
-          <RecordSummary
-            label="DMARC"
-            value={result.mailSecurity.dmarc.record ?? "Not published"}
-          />
-          <RecordSummary
-            label="MTA-STS"
-            value={result.mailSecurity.mtaSts ?? "Not published"}
-          />
-          <RecordSummary
-            label="TLS-RPT"
-            value={result.mailSecurity.tlsRpt ?? "Not published"}
-          />
-          <RecordSummary
-            label="BIMI"
-            value={result.mailSecurity.bimi ?? "Not published"}
-          />
-          <RecordSummary
-            label="DKIM"
-            value={`${result.mailSecurity.dkim.filter((finding) => !finding.revoked).length} active · ${result.mailSecurity.dkim.filter((finding) => finding.revoked).length} revoked`}
-          />
-        </div>
-      </div>
-      {result.website ? (
-        <div className="evidence-block">
-          <h4>Website scan</h4>
-          <div className="dns-record-list">
-            <RecordSummary label="Status" value={result.website.status} />
-            <RecordSummary
-              label="Page"
-              value={result.website.finalUrl ?? result.website.requestedUrl}
-            />
-            <RecordSummary
-              label="HTTP"
-              value={
-                result.website.statusCode === null
-                  ? "No response"
-                  : String(result.website.statusCode)
-              }
-            />
-            <RecordSummary
-              label="Scripts"
-              value={`${result.website.scriptSourceCount} external · ${result.website.inlineScriptCount} inline`}
-            />
-            <RecordSummary
-              label="Embeds"
-              value={String(result.website.embeddedResourceCount)}
-            />
-            <RecordSummary
-              label="Page size"
-              value={`${Math.round(result.website.bytesRead / 1024)} KB`}
-            />
-            {result.website.error ? (
-              <RecordSummary label="Note" value={result.website.error} />
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-      {result.schemaVersion === 4 ? (
-        <div className="evidence-block">
-        <h4>Public intelligence</h4>
-        <div className="dns-record-list">
-          <RecordSummary
-            label="Subdomains"
-            value={`${result.publicIntelligence.subdomains.length} discovered · ${result.coverage.ctSubdomainsDiscovered} from certificates`}
-          />
-          <RecordSummary
-            label="DNS discovery"
-            value={`${result.coverage.dnsBruteLabelsAttempted} labels attempted`}
-          />
-          <RecordSummary
-            label="Network"
-            value={`${result.publicIntelligence.asns.length} ASN/prefix observations`}
-          />
-          <RecordSummary
-            label="History"
-            value={`${result.publicIntelligence.historicalUrls.length} archived URLs`}
-          />
-          <RecordSummary
-            label="Paths"
-            value={`${result.publicIntelligence.web.paths.length} distinct public responses`}
-          />
-          <RecordSummary
-            label="Learning queue"
-            value={`${result.publicIntelligence.unknownFingerprints.length} uncatalogued fingerprints`}
-          />
-          <RecordSummary
-            label="Maturity"
-            value={result.maturityAssessment.overallMaturity}
-          />
-          <RecordSummary
-            label="Business profile"
-            value={`${result.businessProfile.businessModel.join(", ")} · ${result.businessProfile.customerType}`}
-          />
-        </div>
-        </div>
-      ) : null}
-      {result.schemaVersion === 4 && result.changes.length > 0 ? (
-        <div className="evidence-block evidence-notes">
-          <h4>Changes since last scan</h4>
-          <ul>
-            {result.changes.slice(0, 30).map((change, index) => (
-              <li key={`${change.changeType}-${index}`}>{change.description}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
-function RecordSummary({ label, value }: { label: string; value: string }) {
-  return (
-    <div>
-      <strong>{label}</strong>
-      <span title={value}>{truncate(value, 90)}</span>
-    </div>
-  );
-}
-
-function normalizeEvidence(
-  evidence: SpfEvidence | TechnologyEvidence,
-): { label: string; value: string } {
-  if ("signal" in evidence) {
-    return {
-      label: `${evidence.signal.toUpperCase()} · ${evidence.confidence}`,
-      value: evidence.value,
-    };
-  }
-  return {
-    label: evidence.mechanism.toUpperCase(),
-    value: evidence.targetDomain,
-  };
-}
-
 function isReconResult(value: unknown): value is ReconResult {
   return Boolean(
     value &&
@@ -1074,19 +796,6 @@ function formatDate(value: string | null): string {
     month: "short",
     year: "numeric",
   }).format(new Date(value));
-}
-
-function monogram(name: string): string {
-  return name
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0])
-    .join("")
-    .toUpperCase();
-}
-
-function truncate(value: string, length: number): string {
-  return value.length > length ? `${value.slice(0, length - 1)}…` : value;
 }
 
 function stageLabel(stage: ReconStageId): string {

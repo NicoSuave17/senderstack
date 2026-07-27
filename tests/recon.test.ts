@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { DnsClient } from "../lib/recon/dns";
 import { parseDkimFinding } from "../lib/recon/parsers";
 import { CNAME_SUBDOMAINS, assembleReconResult, runReconStage } from "../lib/recon/stages";
 import { RECON_STAGE_IDS, type DnsRecordType, type ReconStageResult } from "../lib/recon/types";
@@ -100,6 +101,42 @@ test("does not turn arbitrary vendor-like TXT strings into detections", async ()
   });
 
   assert.deepEqual(stage.technologies, []);
+});
+
+test("keeps valid DNS answers when the shared cache is denied", async () => {
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", {
+    configurable: true,
+    value: {
+      default: {
+        match: async () => {
+          throw new Error("This Worker is not permitted to access the default cache.");
+        },
+        put: async () => {
+          throw new Error("This Worker is not permitted to access the default cache.");
+        },
+      },
+    },
+  });
+
+  try {
+    const client = new DnsClient({
+      fetcher: createDnsFetcher({
+        "MX:acme.test": ["0 acme-test.mail.protection.outlook.com."],
+      }),
+      useSharedCache: true,
+    });
+    const result = await client.queryOptional("acme.test", "MX");
+
+    assert.equal(result.records[0]?.data, "0 acme-test.mail.protection.outlook.com");
+    assert.deepEqual([...client.warnings], []);
+  } finally {
+    if (originalCaches) {
+      Object.defineProperty(globalThis, "caches", originalCaches);
+    } else {
+      Reflect.deleteProperty(globalThis, "caches");
+    }
+  }
 });
 
 test("recognizes an empty DKIM public key as revoked, not active", () => {

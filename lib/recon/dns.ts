@@ -131,9 +131,7 @@ export class DnsClient {
     requestUrl.searchParams.set("type", type);
     requestUrl.searchParams.set("do", "true");
 
-    const cacheKey = new Request(
-      `https://senderstack.invalid/dns/${encodeURIComponent(name)}/${type}`,
-    );
+    const cacheKey = new Request(requestUrl.toString());
     const sharedCache =
       this.useSharedCache && "caches" in globalThis
         ? (
@@ -144,13 +142,18 @@ export class DnsClient {
         : null;
 
     if (sharedCache) {
-      const hit = await sharedCache.match(cacheKey);
-      if (hit) {
-        return normalizeResponse(
-          name,
-          type,
-          (await hit.json()) as DnsJsonResponse,
-        );
+      try {
+        const hit = await sharedCache.match(cacheKey);
+        if (hit) {
+          return normalizeResponse(
+            name,
+            type,
+            (await hit.json()) as DnsJsonResponse,
+          );
+        }
+      } catch {
+        // Shared caching is an optimization. Some managed Worker runtimes deny
+        // access to caches.default, so cache errors must never discard DNS data.
       }
     }
 
@@ -175,14 +178,18 @@ export class DnsClient {
       }
 
       if (sharedCache) {
-        await sharedCache.put(
-          cacheKey,
-          Response.json(payload, {
-            headers: {
-              "cache-control": `public, max-age=${this.cacheTtlSeconds}`,
-            },
-          }),
-        );
+        try {
+          await sharedCache.put(
+            cacheKey,
+            Response.json(payload, {
+              headers: {
+                "cache-control": `public, max-age=${this.cacheTtlSeconds}`,
+              },
+            }),
+          );
+        } catch {
+          // The resolver answer is still valid when the optional cache rejects.
+        }
       }
       return normalizeResponse(name, type, payload);
     } catch (error) {

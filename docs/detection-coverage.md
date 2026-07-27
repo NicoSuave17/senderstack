@@ -16,6 +16,8 @@ This document is the source of truth for what SenderStack may claim from DNS.
   matching, except for authoritative nameserver families whose hostname contains
   a variable token (for example, Amazon Route 53's `awsdns-` names).
 - Existing detections are not erased when a completed scan has a core DNS error.
+- Shared edge caching is best-effort. A cache permission or storage failure never
+  changes a valid resolver answer into a missing DNS record.
 
 ## Implemented signals
 

@@ -7,6 +7,7 @@ import type {
   TechnologyEvidence,
 } from "@/lib/recon/types";
 import { detectChanges } from "@/lib/recon/changes";
+import { completedResultHistoryStatements } from "@/lib/history";
 
 type DomainRow = {
   added_at: number;
@@ -203,6 +204,10 @@ export async function saveReconResult(
   await ensureSchema();
   const d1 = getD1();
   const now = Date.now();
+  const successfulLookup = resolution.status !== "error";
+  if (successfulLookup) {
+    refreshTechnologyHistory(resolution, now);
+  }
   const domainId = await stableDomainId(resolution.checkedDomain);
   const checkId = crypto.randomUUID();
   const previousCheck = await d1
@@ -222,7 +227,6 @@ export async function saveReconResult(
     resolution,
   );
   const resultJson = JSON.stringify(resolution);
-  const successfulLookup = resolution.status !== "error";
   const statements: D1PreparedStatement[] = [
     d1
       .prepare(
@@ -316,6 +320,15 @@ export async function saveReconResult(
     );
     statements.push(
       ...(await intelligenceStatements(d1, domainId, resolution, now)),
+    );
+    statements.push(
+      ...(await completedResultHistoryStatements(
+        d1,
+        resolution.checkedDomain,
+        resolution.technologies,
+        resolution.publicIntelligence.web.analyticsIds,
+        now,
+      )),
     );
     statements.push(
       ...changeStatements(
@@ -686,6 +699,36 @@ function chunks<T>(values: T[], size: number): T[][] {
     result.push(values.slice(index, index + size));
   }
   return result;
+}
+
+function refreshTechnologyHistory(
+  resolution: ReconResult,
+  observedAt: number,
+): void {
+  const observedAtIso = new Date(observedAt).toISOString();
+  const history = new Map(
+    (resolution.publicIntelligence.technologyHistory ?? []).map((record) => [
+      record.technologyId,
+      { ...record, active: false },
+    ]),
+  );
+  for (const technology of resolution.technologies) {
+    const previous = history.get(technology.id);
+    history.set(technology.id, {
+      active: true,
+      evidence: technology.evidence,
+      firstSeen: previous?.firstSeen ?? observedAtIso,
+      lastSeen: observedAtIso,
+      source: previous?.source ?? "customer-scan",
+      technologyId: technology.id,
+      technologyName: technology.name,
+    });
+  }
+  resolution.publicIntelligence.technologyHistory = [...history.values()].sort(
+    (left, right) =>
+      Number(right.active) - Number(left.active) ||
+      right.lastSeen.localeCompare(left.lastSeen),
+  );
 }
 
 async function stableDomainId(domain: string): Promise<string> {

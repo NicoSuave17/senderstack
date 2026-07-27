@@ -122,7 +122,8 @@ export function DomainIntelligence({
   spf: SpfResolution | null;
 }) {
   const [activeSection, setActiveSection] = useState<SectionId | null>(null);
-  const current = result?.schemaVersion === 4 ? result : null;
+  const current =
+    result && result.schemaVersion >= 4 ? result : null;
   const trackingTools = useMemo(
     () => domain.tools.filter(isTrackingTool),
     [domain.tools],
@@ -181,7 +182,9 @@ export function DomainIntelligence({
     },
     {
       count:
-        trackingTools.length + (current?.publicIntelligence.web.analyticsIds.length ?? 0),
+        trackingTools.length +
+        (current?.publicIntelligence.web.analyticsIds.length ?? 0) +
+        (current?.publicIntelligence.relatedDomains?.length ?? 0),
       id: "tracking",
       label: "Tracking & Pixels",
       note: "Analytics, ads, and identifiers",
@@ -193,7 +196,10 @@ export function DomainIntelligence({
       note: "Public paths and security leads",
     },
     {
-      count: current?.publicIntelligence.subdomains.length ?? 0,
+      count:
+        current?.publicIntelligence.subdomainHistory?.length ??
+        current?.publicIntelligence.subdomains.length ??
+        0,
       id: "subdomains",
       label: "Subdomains & Certificates",
       note: "Discovered hosts and TLS identity",
@@ -304,7 +310,7 @@ export function DomainIntelligence({
             id={`${domain.id}-${activeSection}-panel`}
           >
             {activeSection === "technologies" ? (
-              <TechnologiesPanel tools={technologyTools} />
+              <TechnologiesPanel result={current} tools={technologyTools} />
             ) : null}
             {activeSection === "tracking" ? (
               <TrackingPanel result={current} tools={trackingTools} />
@@ -385,7 +391,14 @@ function PanelIntro({
   );
 }
 
-function TechnologiesPanel({ tools }: { tools: InventoryTool[] }) {
+function TechnologiesPanel({
+  result,
+  tools,
+}: {
+  result: ReconResult | null;
+  tools: InventoryTool[];
+}) {
+  const history = result?.publicIntelligence.technologyHistory ?? [];
   return (
     <>
       <PanelIntro
@@ -397,6 +410,40 @@ function TechnologiesPanel({ tools }: { tools: InventoryTool[] }) {
         empty="No catalogued non-tracking technology was identified in this scan."
         tools={tools}
       />
+      {history.length > 0 ? (
+        <div className="evidence-group">
+          <DataDisclosure
+            count={history.length}
+            label="Technology and finding history"
+          >
+            <div className="finding-list compact-finding-list">
+              {history.map((item) => (
+                <div className="data-row" key={item.technologyId}>
+                  <div>
+                    <strong>{item.technologyName}</strong>
+                    <span>
+                      First seen {formatDateShort(item.firstSeen)} · Last seen{" "}
+                      {formatDateShort(item.lastSeen)}
+                    </span>
+                  </div>
+                  <div>
+                    <span
+                      className={
+                        item.active
+                          ? "source-pill"
+                          : "source-pill source-pill-warn"
+                      }
+                    >
+                      {item.active ? "observed now" : "historical only"}
+                    </span>
+                    <small>{historySourceLabel(item.source)}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </DataDisclosure>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -409,6 +456,7 @@ function TrackingPanel({
   tools: InventoryTool[];
 }) {
   const web = result?.publicIntelligence.web;
+  const related = result?.publicIntelligence.relatedDomains ?? [];
   return (
     <>
       <PanelIntro
@@ -454,6 +502,39 @@ function TrackingPanel({
               empty="No external script sources were extracted."
               values={web.scriptSources}
             />
+          </DataDisclosure>
+          <DataDisclosure
+            count={related.length}
+            label="Domains sharing an exact public analytics ID"
+          >
+            {related.length > 0 ? (
+              <div className="finding-list compact-finding-list">
+                {related.map((item) => (
+                  <div
+                    className="data-row"
+                    key={`${item.domain}-${item.analyticsId}`}
+                  >
+                    <div>
+                      <strong>{item.domain}</strong>
+                      <code>{item.analyticsId}</code>
+                      <span>{item.explanation}</span>
+                    </div>
+                    <div>
+                      <span className="source-pill">{item.confidence}</span>
+                      <small>
+                        Seen {formatDateShort(item.firstSeen)} –{" "}
+                        {formatDateShort(item.lastSeen)}
+                      </small>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <EmptyFinding>
+                No other saved domain has published the same analytics
+                identifier. SenderStack does not guess related domains.
+              </EmptyFinding>
+            )}
           </DataDisclosure>
         </div>
       ) : null}
@@ -555,6 +636,7 @@ function ExposurePanel({
 
 function SubdomainsPanel({ result }: { result: ReconResult | null }) {
   const subdomains = result?.publicIntelligence.subdomains ?? [];
+  const history = result?.publicIntelligence.subdomainHistory ?? [];
   const certificates = result?.publicIntelligence.certificates ?? [];
   return (
     <>
@@ -570,6 +652,41 @@ function SubdomainsPanel({ result }: { result: ReconResult | null }) {
         ) : (
           <EmptyFinding>No public subdomain was retained by this scan.</EmptyFinding>
         )}
+      </div>
+      <div className="evidence-group">
+        <DataDisclosure count={history.length} label="All historically observed names">
+          {history.length > 0 ? (
+            <div className="finding-list compact-finding-list">
+              {history.map((host) => (
+                <div className="data-row host-row" key={host.hostname}>
+                  <div>
+                    <strong>{host.hostname}</strong>
+                    <span>
+                      First seen {formatDateShort(host.firstSeen)} · Last seen{" "}
+                      {formatDateShort(host.lastSeen)}
+                    </span>
+                  </div>
+                  <div>
+                    <span
+                      className={
+                        host.currentlyPresent
+                          ? "source-pill"
+                          : "source-pill source-pill-warn"
+                      }
+                    >
+                      {host.currentlyPresent ? "observed now" : "historical only"}
+                    </span>
+                    <small>{host.sources.join(" · ")}</small>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <EmptyFinding>
+              The global subdomain history will grow as domains are rechecked.
+            </EmptyFinding>
+          )}
+        </DataDisclosure>
       </div>
       <div className="evidence-group">
         <SectionTitle count={certificates.length} title="TLS certificates" />
@@ -771,6 +888,7 @@ function EmailDnsPanel({
       <DataDisclosure count={rawQueries.length} label="Raw DNS records">
         <RawDnsQueries queries={rawQueries} />
       </DataDisclosure>
+      <PassiveDnsDisclosure result={result} />
     </>
   );
 }
@@ -828,11 +946,60 @@ function RawDnsQueries({ queries }: { queries: DnsQueryResult[] }) {
   );
 }
 
+function PassiveDnsDisclosure({ result }: { result: ReconResult }) {
+  const history = result.publicIntelligence.passiveDns ?? [];
+  return (
+    <DataDisclosure count={history.length} label="DNS observation history">
+      {history.length > 0 ? (
+        <div className="finding-list compact-finding-list">
+          {history.map((record) => (
+            <div
+              className="data-row"
+              key={`${record.hostname}-${record.recordType}-${record.value}`}
+            >
+              <div>
+                <strong>
+                  {record.recordType} · {record.hostname}
+                </strong>
+                <code>{record.value}</code>
+                <span>
+                  First seen {formatDateShort(record.firstSeen)} · Last seen{" "}
+                  {formatDateShort(record.lastSeen)} · TTL {record.ttl}s
+                </span>
+              </div>
+              <div>
+                <span
+                  className={
+                    record.currentlyPresent
+                      ? "source-pill"
+                      : "source-pill source-pill-warn"
+                  }
+                >
+                  {record.currentlyPresent ? "observed now" : "historical only"}
+                </span>
+                <small>{record.sources.join(" · ")}</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <EmptyFinding>
+          DNS history begins accumulating with scans completed after this
+          release.
+        </EmptyFinding>
+      )}
+    </DataDisclosure>
+  );
+}
+
 function WebsitePanel({ result }: { result: ReconResult | null }) {
   const website = result?.website;
-  const web = result?.schemaVersion === 4 ? result.publicIntelligence.web : null;
+  const web =
+    result && result.schemaVersion >= 4 ? result.publicIntelligence.web : null;
   const history =
-    result?.schemaVersion === 4 ? result.publicIntelligence.historicalUrls : [];
+    result && result.schemaVersion >= 4
+      ? result.publicIntelligence.historicalUrls
+      : [];
   return (
     <>
       <PanelIntro
@@ -1060,7 +1227,8 @@ function ChangesPanel({
   domain: DomainInventoryItem;
   result: ReconResult | null;
 }) {
-  const current = result?.schemaVersion === 4 ? result : null;
+  const current =
+    result && result.schemaVersion >= 4 ? result : null;
   const changes = current?.changes ?? [];
   const warnings = result?.warnings ?? [];
   const unknowns = current?.publicIntelligence.unknownFingerprints ?? [];
@@ -1419,6 +1587,12 @@ function isTrackingTool(tool: InventoryTool): boolean {
         `${tool.name} ${evidence.value}`,
       ),
   );
+}
+
+function historySourceLabel(source: string): string {
+  if (source === "customer-scan") return "Saved domain scan";
+  if (source === "current-scan") return "Current domain scan";
+  return source.replaceAll("-", " ");
 }
 
 function normalizeEvidence(

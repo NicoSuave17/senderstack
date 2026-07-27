@@ -196,6 +196,56 @@ async function initializeSchema(): Promise<void> {
         FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
       )
     `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS passive_dns (
+        id TEXT PRIMARY KEY NOT NULL,
+        hostname TEXT NOT NULL,
+        root_domain TEXT NOT NULL,
+        record_type TEXT NOT NULL,
+        value TEXT NOT NULL,
+        ttl INTEGER NOT NULL,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        UNIQUE (hostname, record_type, value, source)
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS analytics_ids (
+        id TEXT PRIMARY KEY NOT NULL,
+        analytics_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        UNIQUE (analytics_id, domain)
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS subdomain_index (
+        id TEXT PRIMARY KEY NOT NULL,
+        subdomain TEXT NOT NULL,
+        root_domain TEXT NOT NULL,
+        source TEXT NOT NULL,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        UNIQUE (subdomain, root_domain, source)
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS tech_detections (
+        id TEXT PRIMARY KEY NOT NULL,
+        technology_id TEXT NOT NULL,
+        technology_name TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        source TEXT NOT NULL,
+        UNIQUE (technology_id, domain)
+      )
+    `),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS domains_last_checked_idx ON domains(last_checked_at)",
     ),
@@ -234,6 +284,33 @@ async function initializeSchema(): Promise<void> {
     ),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS domain_changes_domain_detected_idx ON domain_changes(domain_id, detected_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS passive_dns_hostname_idx ON passive_dns(hostname)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS passive_dns_value_idx ON passive_dns(value)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS passive_dns_root_domain_idx ON passive_dns(root_domain)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS analytics_ids_analytics_id_idx ON analytics_ids(analytics_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS analytics_ids_analytics_domain_idx ON analytics_ids(analytics_id, domain)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS subdomain_index_root_domain_idx ON subdomain_index(root_domain)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS subdomain_index_subdomain_idx ON subdomain_index(subdomain)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS tech_detections_technology_idx ON tech_detections(technology_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS tech_detections_domain_idx ON tech_detections(domain)",
     ),
   ]);
 

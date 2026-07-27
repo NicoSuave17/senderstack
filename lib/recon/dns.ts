@@ -64,6 +64,7 @@ export type DnsClientOptions = {
 export class DnsClient {
   readonly warnings = new Set<string>();
   private readonly cache = new Map<string, Promise<DnsQueryResult>>();
+  private readonly completedQueries = new Map<string, DnsQueryResult>();
   private readonly cacheTtlSeconds: number;
   private readonly endpoint: string;
   private readonly fetcher: typeof fetch;
@@ -87,6 +88,10 @@ export class DnsClient {
     return this.questionCount;
   }
 
+  get observations(): DnsQueryResult[] {
+    return [...this.completedQueries.values()];
+  }
+
   query(name: string, type: DnsRecordType): Promise<DnsQueryResult> {
     const normalizedName = name.toLowerCase().replace(/\.$/, "");
     const key = `${normalizedName}:${type}`;
@@ -102,7 +107,10 @@ export class DnsClient {
     }
 
     this.questionCount += 1;
-    const pending = this.performQuery(normalizedName, type);
+    const pending = this.performQuery(normalizedName, type).then((result) => {
+      this.completedQueries.set(key, result);
+      return result;
+    });
     this.cache.set(key, pending);
     return pending;
   }

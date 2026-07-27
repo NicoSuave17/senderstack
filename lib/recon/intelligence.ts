@@ -122,6 +122,7 @@ type IntelligenceOptions = DnsClientOptions & {
 };
 
 export type IntelligenceStageOutcome = {
+  dnsObservations: DnsQueryResult[];
   intelligence: Partial<PublicIntelligence>;
   lookupCount: number;
   technologies: DetectedTechnology[];
@@ -1076,6 +1077,7 @@ function runLearningStage(
   }
 
   return {
+    dnsObservations: [],
     intelligence: { unknownFingerprints: [...unknown.values()].slice(0, 500) },
     lookupCount: 0,
     technologies: [],
@@ -1569,6 +1571,7 @@ function outcome(
   technologies: DetectedTechnology[],
 ): IntelligenceStageOutcome {
   return {
+    dnsObservations: context.client.observations,
     intelligence,
     lookupCount: context.client.lookupCount,
     technologies: mergeTechnologies(technologies),

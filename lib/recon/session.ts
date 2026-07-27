@@ -1,4 +1,5 @@
 import { ensureSchema, getD1 } from "@/db";
+import { stageHistoryStatements } from "@/lib/history";
 import {
   RECON_STAGE_IDS,
   type ReconResult,
@@ -102,16 +103,20 @@ export async function saveReconStage(
     [stageResult.stage]: stageResult,
   };
   const now = Date.now();
-  await getD1()
-    .prepare(
-      `
+  const d1 = getD1();
+  const historyStatements = await stageHistoryStatements(
+    d1,
+    stageResult,
+    now,
+  );
+  await d1.batch([
+    d1.prepare(`
         UPDATE recon_scans
         SET stage_results_json = ?1, updated_at = ?2
         WHERE id = ?3 AND status = 'running'
-      `,
-    )
-    .bind(JSON.stringify(stageResults), now, scanId)
-    .run();
+      `).bind(JSON.stringify(stageResults), now, scanId),
+    ...historyStatements,
+  ]);
 
   return {
     ...session,

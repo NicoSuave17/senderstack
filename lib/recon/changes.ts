@@ -6,7 +6,7 @@ export function detectChanges(
 ): ReconResult["changes"] {
   if (
     !previous ||
-    previous.schemaVersion !== 4 ||
+    previous.schemaVersion < 4 ||
     !Array.isArray(previous.technologies) ||
     !Array.isArray(previous.publicIntelligence?.subdomains) ||
     !previous.securityPosture?.overall ||

@@ -239,3 +239,96 @@ export const domainChanges = sqliteTable(
     ),
   ],
 );
+
+export const passiveDns = sqliteTable(
+  "passive_dns",
+  {
+    id: text("id").primaryKey(),
+    hostname: text("hostname").notNull(),
+    rootDomain: text("root_domain").notNull(),
+    recordType: text("record_type").notNull(),
+    value: text("value").notNull(),
+    ttl: integer("ttl").notNull(),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+    source: text("source").notNull(),
+  },
+  (table) => [
+    uniqueIndex("passive_dns_observation_unique").on(
+      table.hostname,
+      table.recordType,
+      table.value,
+      table.source,
+    ),
+    index("passive_dns_hostname_idx").on(table.hostname),
+    index("passive_dns_value_idx").on(table.value),
+    index("passive_dns_root_domain_idx").on(table.rootDomain),
+  ],
+);
+
+export const analyticsIds = sqliteTable(
+  "analytics_ids",
+  {
+    id: text("id").primaryKey(),
+    analyticsId: text("analytics_id").notNull(),
+    type: text("type").notNull(),
+    domain: text("domain").notNull(),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+  },
+  (table) => [
+    uniqueIndex("analytics_ids_id_domain_unique").on(
+      table.analyticsId,
+      table.domain,
+    ),
+    index("analytics_ids_analytics_id_idx").on(table.analyticsId),
+    index("analytics_ids_analytics_domain_idx").on(
+      table.analyticsId,
+      table.domain,
+    ),
+  ],
+);
+
+export const subdomainIndex = sqliteTable(
+  "subdomain_index",
+  {
+    id: text("id").primaryKey(),
+    subdomain: text("subdomain").notNull(),
+    rootDomain: text("root_domain").notNull(),
+    source: text("source").notNull(),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+  },
+  (table) => [
+    uniqueIndex("subdomain_index_observation_unique").on(
+      table.subdomain,
+      table.rootDomain,
+      table.source,
+    ),
+    index("subdomain_index_root_domain_idx").on(table.rootDomain),
+    index("subdomain_index_subdomain_idx").on(table.subdomain),
+  ],
+);
+
+export const techDetections = sqliteTable(
+  "tech_detections",
+  {
+    id: text("id").primaryKey(),
+    technologyId: text("technology_id").notNull(),
+    technologyName: text("technology_name").notNull(),
+    domain: text("domain").notNull(),
+    evidenceJson: text("evidence_json").notNull().default("[]"),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+    active: integer("active", { mode: "boolean" }).notNull().default(true),
+    source: text("source").notNull(),
+  },
+  (table) => [
+    uniqueIndex("tech_detections_technology_domain_unique").on(
+      table.technologyId,
+      table.domain,
+    ),
+    index("tech_detections_technology_idx").on(table.technologyId),
+    index("tech_detections_domain_idx").on(table.domain),
+  ],
+);

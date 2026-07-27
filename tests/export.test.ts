@@ -96,7 +96,31 @@ const recon = {
     ],
     certificates: [],
     historicalUrls: [],
+    passiveDns: [
+      {
+        currentlyPresent: false,
+        firstSeen: "2026-06-01T00:00:00.000Z",
+        hostname: "old.example.com",
+        lastSeen: "2026-06-30T00:00:00.000Z",
+        recordType: "A",
+        sources: ["foundation"],
+        ttl: 300,
+        value: "192.0.2.5",
+      },
+    ],
     packages: [],
+    relatedDomains: [
+      {
+        analyticsId: "GTM-TEST123",
+        analyticsType: "Google Tag Manager",
+        confidence: "indicative",
+        domain: "example-brand.com",
+        explanation:
+          "The saved domain published the same analytics identifier.",
+        firstSeen: "2026-06-01T00:00:00.000Z",
+        lastSeen: checkedAt,
+      },
+    ],
     subdomains: [
       {
         addresses: ["203.0.113.10"],
@@ -106,6 +130,27 @@ const recon = {
         lastSeen: checkedAt,
         sensitive: true,
         source: "ct",
+      },
+    ],
+    subdomainHistory: [
+      {
+        currentlyPresent: true,
+        firstSeen: "2025-01-01T00:00:00.000Z",
+        hostname: "admin.example.com",
+        lastSeen: checkedAt,
+        rootDomain: "example.com",
+        sources: ["ct"],
+      },
+    ],
+    technologyHistory: [
+      {
+        active: false,
+        evidence: [],
+        firstSeen: "2026-06-01T00:00:00.000Z",
+        lastSeen: "2026-06-30T00:00:00.000Z",
+        source: "customer-scan",
+        technologyId: "legacy-analytics",
+        technologyName: "Legacy Analytics",
       },
     ],
     unknownFingerprints: [],
@@ -152,7 +197,7 @@ const recon = {
     probedCnames: [],
     srv: [],
   },
-  schemaVersion: 4,
+  schemaVersion: 5,
   securityPosture: {
     dnsSecurity: { findings: ["DNSSEC is not validated."], grade: "C" },
     emailSecurity: { findings: ["DMARC rejects failures."], grade: "A" },
@@ -283,6 +328,9 @@ test("CSV export separates categories, includes dates and evidence, and escapes 
 
   assert.match(csv, /"tracking_pixels","Analytics","Example Analytics"/);
   assert.match(csv, /"subdomains_certificates","subdomain","admin\.example\.com"/);
+  assert.match(csv, /"email_dns","passive DNS history","old\.example\.com"/);
+  assert.match(csv, /example-brand\.com/);
+  assert.match(csv, /Legacy Analytics/);
   assert.match(csv, /"security","public path","\/admin\/"/);
   assert.match(csv, /"2026-07-01T00:00:00\.000Z"/);
   assert.match(csv, /"2026-07-27T05:10:00\.000Z"/);

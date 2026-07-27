@@ -40,6 +40,7 @@ export type WebsiteScanOptions = {
 };
 
 export type WebsiteScanOutcome = {
+  dnsObservations: DnsQueryResult[];
   lookupCount: number;
   report: WebsiteScanReport;
   technologies: DetectedTechnology[];
@@ -72,6 +73,7 @@ export async function scanWebsite(
   const requestedUrl = `https://${domain}/`;
   const scannedAt = new Date().toISOString();
   let lookupCount = 0;
+  const dnsObservations: DnsQueryResult[] = [];
 
   try {
     const initialAddresses = addressesFromDns(
@@ -87,6 +89,7 @@ export async function scanWebsite(
         client.queryOptional(hostname, "AAAA"),
       ]);
       lookupCount += client.lookupCount;
+      dnsObservations.push(...client.observations);
       return addressesFromDns([a, aaaa]);
     };
 
@@ -124,6 +127,7 @@ export async function scanWebsite(
     }
 
     return {
+      dnsObservations,
       lookupCount,
       report: {
         bytesRead: fetched.bytesRead,
@@ -149,6 +153,7 @@ export async function scanWebsite(
       error instanceof UnsafePublicTargetError ||
       error instanceof UnsupportedWebsiteResponseError;
     return {
+      dnsObservations,
       lookupCount,
       report: {
         bytesRead: 0,

@@ -422,6 +422,76 @@ function addReconRows(
       metadata: json(item),
     });
   }
+  for (const item of recon.publicIntelligence.passiveDns ?? []) {
+    add({
+      section: "email_dns",
+      category: "passive DNS history",
+      name: item.hostname,
+      value: item.value,
+      status:
+        item.currentlyPresent === null
+          ? "historical observation"
+          : item.currentlyPresent
+            ? "observed now"
+            : "historical only",
+      source: item.sources.join(" · "),
+      query: `${item.recordType} ${item.hostname}`,
+      meaning:
+        "A DNS answer recorded by SenderStack during a completed scan stage.",
+      first_seen: item.firstSeen,
+      last_seen: item.lastSeen,
+      metadata: json({ recordType: item.recordType, ttlSeconds: item.ttl }),
+    });
+  }
+  for (const item of recon.publicIntelligence.subdomainHistory ?? []) {
+    add({
+      section: "subdomains_certificates",
+      category: "subdomain history",
+      name: item.hostname,
+      status:
+        item.currentlyPresent === null
+          ? "historical observation"
+          : item.currentlyPresent
+            ? "observed now"
+            : "historical only",
+      source: item.sources.join(" · "),
+      meaning:
+        "A hostname retained in SenderStack's global index from exact public evidence.",
+      first_seen: item.firstSeen,
+      last_seen: item.lastSeen,
+      metadata: json(item),
+    });
+  }
+  for (const item of recon.publicIntelligence.relatedDomains ?? []) {
+    add({
+      section: "tracking_pixels",
+      category: "related domain correlation",
+      name: item.domain,
+      value: item.analyticsId,
+      status: item.confidence,
+      confidence: item.confidence,
+      source: item.analyticsType,
+      meaning: item.explanation,
+      first_seen: item.firstSeen,
+      last_seen: item.lastSeen,
+      metadata: json(item),
+    });
+  }
+  for (const item of recon.publicIntelligence.technologyHistory ?? []) {
+    add({
+      section: "technology",
+      category: "technology history",
+      name: item.technologyName,
+      value: item.technologyId,
+      status: item.active ? "observed now" : "historical only",
+      source: item.source,
+      meaning:
+        "First and last observation dates in SenderStack's saved technology index.",
+      first_seen: item.firstSeen,
+      last_seen: item.lastSeen,
+      metadata: json({ evidence: item.evidence }),
+    });
+  }
   for (const item of recon.publicIntelligence.unknownFingerprints) {
     add({
       section: "scan_context",
@@ -536,7 +606,7 @@ function currentRecon(value: unknown): ReconResult | null {
     value &&
     typeof value === "object" &&
     "schemaVersion" in value &&
-    value.schemaVersion === 4
+    (value.schemaVersion === 4 || value.schemaVersion === 5)
   ) {
     return value as ReconResult;
   }

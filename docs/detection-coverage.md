@@ -35,6 +35,7 @@ public records. The scanner does not depend on paid enrichment providers.
 | Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
 | NVD | CVE leads for evidence-backed software versions | 2 version queries |
+| SenderStack D1 history | First-party DNS answers, subdomains, analytics IDs, and technology adoption accumulated from SenderStack scans | Organic coverage only; no purchased passive dataset |
 
 ## Implemented signals
 
@@ -60,6 +61,24 @@ public records. The scanner does not depend on paid enrichment providers.
 | CVE | NVD keyword lead for an observed version | Indicative until the deployed component is validated |
 | Naming convention | SDLC, internal, CI/CD, monitoring, and remote-access patterns | Indicative purpose |
 | Co-occurrence | Explicit rule table with conservative non-product-specific inference | Indicative only |
+| Passive DNS history | Positive DNS answers recorded at the atomic stage-save boundary with TTL, source, first-seen, and last-seen dates | Confirmed prior observation; current presence is evaluated separately |
+| Analytics-ID correlation | Exact public analytics identifiers shared by domains already saved in SenderStack | Indicative operational relationship; never proof of ownership |
+| Technology history | First/last observation and current/absent state for catalogued technologies | Confirmed SenderStack observation history |
+| Global subdomain history | Names observed across CT, wildcard-filtered DNS discovery, service records, and other saved scan stages | Confirmed source observation; current status shown separately |
+
+## First-party historical indexes
+
+The `passive_dns`, `subdomain_index`, `analytics_ids`, and `tech_detections`
+tables start empty and grow only from exact observations made by SenderStack.
+Stage-level DNS and hostname rows are committed in the same D1 batch as the
+stage snapshot, so a failed stage cannot leave partial history. Completed scans
+then update analytics and technology indexes in the same batch as the durable
+inventory record.
+
+Historical-only rows are retained rather than deleted. The interface labels
+them separately from records observed in the current scan. Cross-domain
+correlation is limited to an exact shared public analytics ID and includes an
+explicit statement that the match does not prove common ownership.
 
 ## Learning system
 
@@ -83,8 +102,9 @@ and an evidence-shape test.
   SOA/NSEC authority data cannot become a subdomain, DKIM key, or provider
   detection.
 - CT omits hosts without certificates. DNS brute force is wordlist-bound.
-  Passive DNS and internet-wide port indexes are excluded because useful access
-  generally depends on paid or commercially restricted datasets.
+  SenderStack's passive DNS is a first-party history of its own scans, not an
+  internet-wide database. It cannot reveal observations made before the index
+  was deployed or names that no SenderStack scan queried.
 - Cloudflare Workers do not expose the live peer certificate or raw TCP.
   Certificate detail comes only from a free cached SSL Labs record when present.
   AXFR and active TLS-version testing are not performed.

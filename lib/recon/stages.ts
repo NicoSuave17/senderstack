@@ -36,6 +36,7 @@ import {
   type DnsRecord,
   type DnsRecordType,
   type MailSecurityReport,
+  type PublicIntelligence,
   type ReconResult,
   type ReconStageId,
   type ReconStageResult,
@@ -223,6 +224,18 @@ export const CNAME_SUBDOMAINS = [
 const SERVICE_STAGE_SIZE = Math.ceil(CNAME_SUBDOMAINS.length / 4);
 
 export type RunStageOptions = DnsClientOptions & {
+  historyLoader?: (
+    domain: string,
+    stages: ReconStageResult[],
+  ) => Promise<
+    Pick<
+      PublicIntelligence,
+      | "passiveDns"
+      | "relatedDomains"
+      | "subdomainHistory"
+      | "technologyHistory"
+    >
+  >;
   initialDnsResults?: DnsQueryResult[];
   priorStageResults?: Partial<Record<ReconStageId, ReconStageResult>>;
   publicFetcher?: typeof fetch;
@@ -236,12 +249,40 @@ export async function runReconStage(
   options: RunStageOptions = {},
 ): Promise<ReconStageResult> {
   if (stage === "spf") return runSpfStage(domain, options);
+  if (stage === "passive-dns") {
+    const priorStages = Object.values(options.priorStageResults ?? {}).filter(
+      (result): result is ReconStageResult => Boolean(result),
+    );
+    const loader =
+      options.historyLoader ??
+      (async (targetDomain: string, stages: ReconStageResult[]) => {
+        const { historySnapshot } = await import("@/lib/history");
+        return historySnapshot(targetDomain, stages);
+      });
+    const intelligence = await loader(domain, priorStages);
+    return {
+      dkim: [],
+      dnsObservations: [],
+      domain,
+      foundation: [],
+      intelligence,
+      lookupCount: 0,
+      mailRecords: [],
+      serviceRecords: [],
+      spf: null,
+      stage,
+      technologies: [],
+      warnings: [],
+      website: null,
+    };
+  }
   if (stage === "website") {
     const outcome = await scanWebsite(domain, {
       ...options.websiteOptions,
       initialDnsResults: options.initialDnsResults,
     });
     return {
+      dnsObservations: outcome.dnsObservations,
       dkim: [],
       domain,
       foundation: [],
@@ -271,6 +312,7 @@ export async function runReconStage(
       priorStageResults: options.priorStageResults ?? {},
     });
     return {
+      dnsObservations: outcome.dnsObservations,
       dkim: [],
       domain,
       foundation: [],
@@ -300,6 +342,7 @@ export async function runReconStage(
       (type) => client.queryOptional(wildcardName, type),
     );
     return {
+      dnsObservations: client.observations,
       dkim: [],
       domain,
       foundation,
@@ -346,6 +389,7 @@ export async function runReconStage(
     });
 
     return {
+      dnsObservations: client.observations,
       dkim,
       domain,
       foundation: [],
@@ -375,6 +419,7 @@ export async function runReconStage(
     options.priorStageResults?.foundation?.serviceRecords ?? [],
   );
   return {
+    dnsObservations: client.observations,
     dkim: [],
     domain,
     foundation: [],
@@ -556,7 +601,7 @@ export function assembleReconResult(
       probedCnames: serviceRecords,
       srv: mailRecords.filter((query) => query.type === "SRV"),
     },
-    schemaVersion: 4,
+    schemaVersion: 5,
     securityPosture: synthesized.securityPosture,
     spf,
     spfPosture,
@@ -780,6 +825,7 @@ function runSpfStage(
     fetcher: options.fetcher,
     timeoutMs: options.timeoutMs,
   }).then((spf) => ({
+    dnsObservations: spf.dnsQueries ?? [],
     dkim: [],
     domain,
     foundation: [],

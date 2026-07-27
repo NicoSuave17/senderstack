@@ -647,7 +647,7 @@ function PostureStrip({ result }: { result: ReconResult }) {
     result.records.foundation.find((query) => query.type === "MX")?.records
       .length ?? 0;
   const composite =
-    result.schemaVersion === 4 ? result.securityPosture.overall : null;
+    result.schemaVersion >= 4 ? result.securityPosture.overall : null;
   return (
     <div className="posture-strip" aria-label="Domain security posture">
       <PostureItem
@@ -741,7 +741,8 @@ function isReconResult(value: unknown): value is ReconResult {
       "schemaVersion" in value &&
       (value.schemaVersion === 2 ||
         value.schemaVersion === 3 ||
-        value.schemaVersion === 4),
+        value.schemaVersion === 4 ||
+        value.schemaVersion === 5),
   );
 }
 

@@ -29,6 +29,20 @@ type DnsJsonResponse = {
   Status: number;
 };
 
+export type SpfDnsQuery = {
+  authenticatedData: false;
+  authorityRecords: [];
+  name: string;
+  records: Array<{
+    data: string;
+    name: string;
+    ttl: number;
+    type: "TXT";
+  }>;
+  responseCode: number;
+  type: "TXT";
+};
+
 export type ResolvedSpfRecord = {
   depth: number;
   domain: string;
@@ -49,6 +63,7 @@ export type SpfResolution = {
   status: "error" | "healthy" | "no_spf" | "warning";
   unmatchedIncludes: string[];
   warnings: string[];
+  dnsQueries?: SpfDnsQuery[];
 };
 
 export type ResolveSpfOptions = {
@@ -77,6 +92,7 @@ export async function resolveSpf(
   let evaluationLookupCount = 0;
   let lookupCount = 0;
   let rootRecord: string | null = null;
+  const dnsQueries: SpfDnsQuery[] = [];
 
   async function querySpfRecords(name: string): Promise<string[]> {
     const cached = cache.get(name);
@@ -106,6 +122,21 @@ export async function resolveSpf(
       }
 
       const payload = (await response.json()) as DnsJsonResponse;
+      dnsQueries.push({
+        authenticatedData: false,
+        authorityRecords: [],
+        name,
+        records: (payload.Answer ?? [])
+          .filter((answer) => answer.type === 16)
+          .map((answer) => ({
+            data: decodeDnsTxtData(answer.data),
+            name: answer.name.toLowerCase().replace(/\.$/, ""),
+            ttl: answer.TTL,
+            type: "TXT" as const,
+          })),
+        responseCode: payload.Status,
+        type: "TXT",
+      });
       if (payload.Status === 3) {
         throw new Error(`${name} does not exist in DNS.`);
       }
@@ -225,6 +256,7 @@ export async function resolveSpf(
     return {
       checkedDomain: startedWith,
       error: error instanceof Error ? error.message : "The DNS lookup failed.",
+      dnsQueries,
       evaluationLookupCount,
       lookupCount,
       providers: [],
@@ -240,6 +272,7 @@ export async function resolveSpf(
   if (!rootRecord) {
     return {
       checkedDomain: startedWith,
+      dnsQueries,
       error: null,
       evaluationLookupCount,
       lookupCount,
@@ -254,6 +287,7 @@ export async function resolveSpf(
 
   return {
     checkedDomain: startedWith,
+    dnsQueries,
     error: null,
     evaluationLookupCount,
     lookupCount,

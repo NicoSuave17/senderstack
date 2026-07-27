@@ -96,13 +96,29 @@ function mergeIntelligence(
       fragments.flatMap((item) => item?.historicalUrls ?? []),
       (item) => item.url,
     ),
+    passiveDns: dedupe(
+      fragments.flatMap((item) => item?.passiveDns ?? []),
+      (item) => `${item.hostname}:${item.recordType}:${item.value}`,
+    ),
     packages: dedupe(
       fragments.flatMap((item) => item?.packages ?? []),
       (item) => `${item.ecosystem}:${item.name}`,
     ),
+    relatedDomains: dedupe(
+      fragments.flatMap((item) => item?.relatedDomains ?? []),
+      (item) => `${item.domain}:${item.analyticsId}`,
+    ),
     subdomains: dedupe(
       fragments.flatMap((item) => item?.subdomains ?? []),
       (item) => item.hostname,
+    ),
+    subdomainHistory: dedupe(
+      fragments.flatMap((item) => item?.subdomainHistory ?? []),
+      (item) => item.hostname,
+    ),
+    technologyHistory: dedupe(
+      fragments.flatMap((item) => item?.technologyHistory ?? []),
+      (item) => item.technologyId,
     ),
     unknownFingerprints: dedupe(
       fragments.flatMap((item) => item?.unknownFingerprints ?? []),

@@ -72,6 +72,53 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   for (const stage of RECON_STAGE_IDS) {
     stages[stage] = await runReconStage("acme.test", stage, {
       fetcher,
+      historyLoader: async () => ({
+        passiveDns: [
+          {
+            currentlyPresent: false,
+            firstSeen: "2026-07-01T00:00:00.000Z",
+            hostname: "old.acme.test",
+            lastSeen: "2026-07-02T00:00:00.000Z",
+            recordType: "A",
+            sources: ["foundation"],
+            ttl: 300,
+            value: "192.0.2.10",
+          },
+        ],
+        relatedDomains: [
+          {
+            analyticsId: "G-ABC123",
+            analyticsType: "Google Analytics 4",
+            confidence: "indicative",
+            domain: "acme-brand.test",
+            explanation:
+              "This saved domain published the same analytics identifier.",
+            firstSeen: "2026-07-01T00:00:00.000Z",
+            lastSeen: "2026-07-02T00:00:00.000Z",
+          },
+        ],
+        subdomainHistory: [
+          {
+            currentlyPresent: false,
+            firstSeen: "2026-07-01T00:00:00.000Z",
+            hostname: "old.acme.test",
+            lastSeen: "2026-07-02T00:00:00.000Z",
+            rootDomain: "acme.test",
+            sources: ["passive-dns"],
+          },
+        ],
+        technologyHistory: [
+          {
+            active: false,
+            evidence: [],
+            firstSeen: "2026-07-01T00:00:00.000Z",
+            lastSeen: "2026-07-02T00:00:00.000Z",
+            source: "customer-scan",
+            technologyId: "legacy-tool",
+            technologyName: "Legacy Tool",
+          },
+        ],
+      }),
       priorStageResults: stages,
       publicFetcher: createPublicFixtureFetcher(),
       resolveAddresses: async () => ["93.184.216.34"],
@@ -96,7 +143,7 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   }
 
   const report = assembleReconResult("acme.test", stages);
-  assert.equal(report.schemaVersion, 4);
+  assert.equal(report.schemaVersion, 5);
   assert.equal(
     report.coverage.completedStages.length,
     RECON_STAGE_IDS.length,
@@ -134,6 +181,15 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   assert.equal(report.publicIntelligence.whois?.registrar, "Example Registrar");
   assert.ok(report.securityPosture.overall.score >= 0);
   assert.ok(report.coverage.dnsBruteLabelsAttempted >= 500);
+  assert.equal(report.publicIntelligence.passiveDns?.[0]?.currentlyPresent, false);
+  assert.equal(
+    report.publicIntelligence.relatedDomains?.[0]?.domain,
+    "acme-brand.test",
+  );
+  assert.equal(
+    report.publicIntelligence.technologyHistory?.[0]?.active,
+    false,
+  );
 });
 
 test("does not turn arbitrary vendor-like TXT strings into detections", async () => {
@@ -171,6 +227,7 @@ test("keeps valid DNS answers when the shared cache is denied", async () => {
     const result = await client.queryOptional("acme.test", "MX");
 
     assert.equal(result.records[0]?.data, "0 acme-test.mail.protection.outlook.com");
+    assert.deepEqual(client.observations, [result]);
     assert.deepEqual([...client.warnings], []);
   } finally {
     if (originalCaches) {

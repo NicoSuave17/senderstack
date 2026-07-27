@@ -126,6 +126,7 @@ export type TechnologyEvidence = {
     | "TLS";
   signal:
     | "api-discovery"
+    | "analytics-id"
     | "asn"
     | "axfr"
     | "caa"
@@ -152,6 +153,7 @@ export type TechnologyEvidence = {
     | "nsec"
     | "ns"
     | "package-registry"
+    | "passive-dns"
     | "path-probe"
     | "robots"
     | "script-src"
@@ -345,6 +347,46 @@ export type PublicWebProfile = {
   sitemapUrls: string[];
 };
 
+export type PassiveDnsHistoryRecord = {
+  currentlyPresent: boolean | null;
+  firstSeen: string;
+  hostname: string;
+  lastSeen: string;
+  recordType: DnsRecordType;
+  sources: string[];
+  ttl: number;
+  value: string;
+};
+
+export type SubdomainHistoryRecord = {
+  currentlyPresent: boolean | null;
+  firstSeen: string;
+  hostname: string;
+  lastSeen: string;
+  rootDomain: string;
+  sources: string[];
+};
+
+export type RelatedDomainCorrelation = {
+  analyticsId: string;
+  analyticsType: string;
+  confidence: "indicative";
+  domain: string;
+  explanation: string;
+  firstSeen: string;
+  lastSeen: string;
+};
+
+export type TechnologyHistoryRecord = {
+  active: boolean;
+  evidence: TechnologyEvidence[];
+  firstSeen: string;
+  lastSeen: string;
+  source: string;
+  technologyId: string;
+  technologyName: string;
+};
+
 export type WhoisRecord = {
   createdAt: string | null;
   expiresAt: string | null;
@@ -391,8 +433,12 @@ export type PublicIntelligence = {
   asns: AsnRecord[];
   certificates: CertificateRecord[];
   historicalUrls: HistoricalUrl[];
+  passiveDns?: PassiveDnsHistoryRecord[];
   packages: PackageRecord[];
+  relatedDomains?: RelatedDomainCorrelation[];
   subdomains: DiscoveredHost[];
+  subdomainHistory?: SubdomainHistoryRecord[];
+  technologyHistory?: TechnologyHistoryRecord[];
   unknownFingerprints: UnknownFingerprint[];
   vulnerabilities: VulnerabilityRecord[];
   web: PublicWebProfile;
@@ -469,7 +515,7 @@ export type ReconResult = {
   maturityAssessment: MaturityAssessment;
   publicIntelligence: PublicIntelligence;
   records: ReconRecords;
-  schemaVersion: 2 | 3 | 4;
+  schemaVersion: 2 | 3 | 4 | 5;
   securityPosture: SecurityPosture;
   spf: SpfResolution;
   spfPosture: SpfPosture;
@@ -526,11 +572,13 @@ export const RECON_STAGE_IDS = [
   "whois",
   "cve",
   "learning",
+  "passive-dns",
 ] as const;
 
 export type ReconStageId = (typeof RECON_STAGE_IDS)[number];
 
 export type ReconStageResult = {
+  dnsObservations?: DnsQueryResult[];
   intelligence?: Partial<PublicIntelligence>;
   dkim: DkimFinding[];
   domain: string;

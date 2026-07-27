@@ -1,0 +1,85 @@
+import { env } from "cloudflare:workers";
+import { drizzle } from "drizzle-orm/d1";
+import * as schema from "./schema";
+
+export function getD1(): D1Database {
+  if (!env.DB) {
+    throw new Error(
+      "Cloudflare D1 binding `DB` is unavailable. The site must be started or deployed with its declared database binding.",
+    );
+  }
+
+  return env.DB;
+}
+
+export function getDb() {
+  return drizzle(getD1(), { schema });
+}
+
+export async function ensureSchema(): Promise<void> {
+  const d1 = getD1();
+  await d1.batch([
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domains (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL UNIQUE,
+        spf_record TEXT,
+        status TEXT NOT NULL DEFAULT 'unchecked',
+        added_at INTEGER NOT NULL,
+        last_checked_at INTEGER,
+        last_success_at INTEGER,
+        last_error TEXT,
+        lookup_count INTEGER NOT NULL DEFAULT 0,
+        tool_count INTEGER NOT NULL DEFAULT 0,
+        warning_count INTEGER NOT NULL DEFAULT 0,
+        latest_result_json TEXT
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS tools (
+        id TEXT PRIMARY KEY NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        description TEXT NOT NULL,
+        homepage TEXT
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_tools (
+        domain_id TEXT NOT NULL,
+        tool_id TEXT NOT NULL,
+        evidence_json TEXT NOT NULL DEFAULT '[]',
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        active INTEGER NOT NULL DEFAULT 1,
+        PRIMARY KEY (domain_id, tool_id),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE,
+        FOREIGN KEY (tool_id) REFERENCES tools(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS checks (
+        id TEXT PRIMARY KEY NOT NULL,
+        domain_id TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        root_record TEXT,
+        lookup_count INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        result_json TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domains_last_checked_idx ON domains(last_checked_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_tools_domain_active_idx ON domain_tools(domain_id, active)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS checks_domain_checked_idx ON checks(domain_id, checked_at)",
+    ),
+  ]);
+}

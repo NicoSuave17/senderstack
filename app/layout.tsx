@@ -32,17 +32,17 @@ export async function generateMetadata(): Promise<Metadata> {
       template: "%s · SenderStack",
     },
     description:
-      "Identify a domain's email, infrastructure, SaaS, pixels, analytics, ecommerce, and security stack from public DNS and initial website HTML.",
+      "Build a dated, evidence-backed view of a domain's infrastructure, software, security, history, and business signals from free public records.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       description:
-        "Identify technologies, pixels, email providers, infrastructure, and security posture from DNS and initial website HTML.",
+        "Map infrastructure, software, security posture, and public history with zero paid data providers.",
       images: [
         {
-          alt: "SenderStack maps a domain to technologies found in DNS and website HTML.",
+          alt: "SenderStack maps a domain to evidence-backed public intelligence.",
           height: 909,
           url: socialImage,
           width: 1731,
@@ -54,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
     twitter: {
       card: "summary_large_image",
       description:
-        "Identify technologies, pixels, email providers, infrastructure, and security posture from DNS and initial website HTML.",
+        "Map infrastructure, software, security posture, and public history with zero paid data providers.",
       images: [socialImage],
       title: "SenderStack — Reveal the stack behind any domain",
     },

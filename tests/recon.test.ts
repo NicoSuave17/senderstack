@@ -16,7 +16,10 @@ const TYPE_CODES: Record<DnsRecordType, number> = {
   HTTPS: 65,
   MX: 15,
   NAPTR: 35,
+  NSEC: 47,
+  NSEC3: 50,
   NS: 2,
+  PTR: 12,
   SOA: 6,
   SRV: 33,
   SVCB: 64,
@@ -55,6 +58,7 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
       "0 0 443 autodiscover.outlook.com.",
     ],
     "CNAME:support.acme.test": ["acme.zendesk.com."],
+    "A:dev.acme.test": ["198.51.100.30"],
   });
 
   const stages: Partial<Record<(typeof RECON_STAGE_IDS)[number], ReconStageResult>> =
@@ -62,6 +66,9 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   for (const stage of RECON_STAGE_IDS) {
     stages[stage] = await runReconStage("acme.test", stage, {
       fetcher,
+      priorStageResults: stages,
+      publicFetcher: createPublicFixtureFetcher(),
+      resolveAddresses: async () => ["93.184.216.34"],
       useSharedCache: false,
       websiteOptions: {
         fetcher: createWebsiteFetcher(`
@@ -83,8 +90,11 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   }
 
   const report = assembleReconResult("acme.test", stages);
-  assert.equal(report.schemaVersion, 3);
-  assert.equal(report.coverage.completedStages.length, 8);
+  assert.equal(report.schemaVersion, 4);
+  assert.equal(
+    report.coverage.completedStages.length,
+    RECON_STAGE_IDS.length,
+  );
   assert.equal(report.coverage.subdomainsProbed, CNAME_SUBDOMAINS.length);
   assert.equal(report.mailSecurity.dmarc.policy, "reject");
   assert.equal(report.mailSecurity.dmarc.security, "strict");
@@ -110,6 +120,14 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   assert.ok(report.lookupCount > 100);
   assert.equal(report.website?.status, "scanned");
   assert.equal(report.website?.pageTitle, "Acme Store");
+  assert.ok(
+    report.publicIntelligence.subdomains.some(
+      (host) => host.hostname === "dev.acme.test",
+    ),
+  );
+  assert.equal(report.publicIntelligence.whois?.registrar, "Example Registrar");
+  assert.ok(report.securityPosture.overall.score >= 0);
+  assert.ok(report.coverage.dnsBruteLabelsAttempted >= 500);
 });
 
 test("does not turn arbitrary vendor-like TXT strings into detections", async () => {
@@ -155,6 +173,33 @@ test("keeps valid DNS answers when the shared cache is denied", async () => {
       Reflect.deleteProperty(globalThis, "caches");
     }
   }
+});
+
+test("keeps negative-response authority records separate from query answers", async () => {
+  const client = new DnsClient({
+    fetcher: (async () =>
+      Response.json({
+        AD: false,
+        Authority: [
+          {
+            TTL: 1800,
+            data: "ns1.example.test. hostmaster.example.test. 1 2 3 4 5",
+            name: "example.test.",
+            type: TYPE_CODES.SOA,
+          },
+        ],
+        Status: 0,
+      })) as typeof fetch,
+    useSharedCache: false,
+  });
+
+  const result = await client.queryOptional(
+    "missing._domainkey.example.test",
+    "TXT",
+  );
+
+  assert.deepEqual(result.records, []);
+  assert.equal(result.authorityRecords[0]?.type, "SOA");
 });
 
 test("detects pixels and technologies across the supplied HTML layers", () => {
@@ -319,4 +364,154 @@ function createWebsiteFetcher(html: string): typeof fetch {
       headers: { "content-type": "text/html; charset=utf-8" },
       status: 200,
     })) as typeof fetch;
+}
+
+function createPublicFixtureFetcher(): typeof fetch {
+  return (async (input: URL | RequestInfo, init?: RequestInit) => {
+    const url = new URL(input instanceof URL ? input : input.toString());
+    if (url.hostname === "crt.sh") {
+      return Response.json([
+        {
+          common_name: "www.acme.test",
+          entry_timestamp: "2025-01-01T00:00:00Z",
+          name_value: "www.acme.test\ndev.acme.test",
+        },
+      ]);
+    }
+    if (
+      url.hostname === "stat.ripe.net" &&
+      url.pathname.includes("network-info")
+    ) {
+      return Response.json({
+        data: { asns: ["64500"], prefix: "198.51.100.0/24" },
+      });
+    }
+    if (url.hostname === "rdap.org" && url.pathname.startsWith("/ip/")) {
+      return Response.json({ handle: "TEST-NET", name: "Acme Network" });
+    }
+    if (url.hostname === "rdap.org" && url.pathname.startsWith("/domain/")) {
+      return Response.json({
+        entities: [
+          {
+            roles: ["registrar"],
+            vcardArray: [
+              "vcard",
+              [["fn", {}, "text", "Example Registrar"]],
+            ],
+          },
+        ],
+        events: [
+          {
+            eventAction: "registration",
+            eventDate: "2020-01-01T00:00:00Z",
+          },
+          {
+            eventAction: "expiration",
+            eventDate: "2030-01-01T00:00:00Z",
+          },
+        ],
+        nameservers: [{ ldhName: "alice.ns.cloudflare.com" }],
+      });
+    }
+    if (url.hostname === "hstspreload.org") {
+      return Response.json({ status: "preloaded" });
+    }
+    if (url.hostname === "api.ssllabs.com") {
+      return Response.json({
+        endpoints: [
+          {
+            details: {
+              cert: {
+                altNames: ["acme.test", "www.acme.test"],
+                issuerSubject: "CN=Example CA",
+                notAfter: Date.UTC(2030, 0, 1),
+                subject: "CN=acme.test",
+              },
+            },
+            grade: "A",
+          },
+        ],
+      });
+    }
+    if (url.hostname === "web.archive.org") {
+      return Response.json([
+        ["original", "timestamp", "statuscode"],
+        ["https://acme.test/admin", "20240101000000", "200"],
+      ]);
+    }
+    if (
+      url.hostname === "registry.npmjs.org" ||
+      url.hostname === "pypi.org" ||
+      url.hostname === "rubygems.org" ||
+      url.hostname === "hub.docker.com" ||
+      url.hostname === "search.maven.org"
+    ) {
+      return Response.json({ error: "not associated" }, { status: 404 });
+    }
+    if (url.hostname === "services.nvd.nist.gov") {
+      return Response.json({ vulnerabilities: [] });
+    }
+    if (url.pathname === "/robots.txt") {
+      return new Response("User-agent: *\nDisallow: /admin\n", {
+        headers: { "content-type": "text/plain" },
+      });
+    }
+    if (url.pathname === "/sitemap.xml") {
+      return new Response(
+        "<urlset><url><loc>https://acme.test/about</loc></url></urlset>",
+        { headers: { "content-type": "application/xml" } },
+      );
+    }
+    if (url.pathname === "/favicon.ico") {
+      return new Response(new Uint8Array([0, 1, 2, 3]), {
+        headers: { "content-type": "image/x-icon" },
+      });
+    }
+    if (url.pathname === "/.well-known/security.txt") {
+      return new Response(init?.method === "HEAD" ? null : "Contact: mailto:security@acme.test", {
+        headers: {
+          "content-length": "40",
+          "content-type": "text/plain",
+          etag: '"security"',
+        },
+        status: 200,
+      });
+    }
+    if (url.pathname.startsWith("/senderstack-not-found-")) {
+      return new Response(null, {
+        headers: {
+          "content-length": "9",
+          "content-type": "text/html",
+          etag: '"missing"',
+        },
+        status: 404,
+      });
+    }
+    if (init?.method === "HEAD" && url.pathname !== "/") {
+      return new Response(null, {
+        headers: {
+          "content-length": "9",
+          "content-type": "text/html",
+          etag: '"missing"',
+        },
+        status: 404,
+      });
+    }
+    return new Response(
+      `<!doctype html><html lang="en"><head>
+        <meta name="description" content="Acme">
+        <link rel="alternate" hreflang="en-CA" href="https://acme.test/ca">
+        <script src="https://acme.test/app.js"></script>
+      </head><body></body></html>`,
+      {
+        headers: {
+          "content-security-policy": "default-src 'self'",
+          "content-type": "text/html",
+          "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
+          "x-content-type-options": "nosniff",
+          "x-frame-options": "DENY",
+        },
+      },
+    );
+  }) as typeof fetch;
 }

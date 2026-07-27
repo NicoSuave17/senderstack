@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { SpfDashboard } from "@/components/SpfDashboard";
 
 export const metadata: Metadata = {
-  title: "SenderStack — DNS Technology Intelligence",
+  title: "SenderStack — Public Domain Intelligence",
   description:
-    "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS.",
+    "Understand a domain's infrastructure, software, security, and history from free public evidence.",
 };
 
 export default function Home() {

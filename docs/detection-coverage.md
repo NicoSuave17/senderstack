@@ -1,86 +1,105 @@
 # Detection coverage and evidence policy
 
-This document is the source of truth for what SenderStack may claim from DNS
-and a website's initial HTML response.
+This document is the source of truth for what SenderStack may claim from free
+public records. The scanner does not depend on paid enrichment providers.
 
 ## Governing constraints
 
-- Target domains are inspected with public DNS plus one bounded HTTPS fetch of
-  the initial page. SenderStack does not execute page JavaScript, load external
-  assets, submit forms, retain cookies, or call target APIs.
-- A detection must preserve the record, query name, matched fingerprint, signal,
-  and confidence so another service can audit the claim.
-- The fetched page body is not stored. Evidence is reduced to short matching
-  snippets and repeated evidence is capped per technology and signal, without
-  dropping the technology detection.
-- Fingerprints that merely look like `vendor-verification=...` are not accepted
-  unless they are part of the curated clean mapping. The supplied planning text
-  explicitly retracted its generated airline/tool token list; those fabricated
-  patterns are intentionally excluded.
-- Catalog rules use hostname-boundary matching, not unrestricted substring
-  matching, except for authoritative nameserver families whose hostname contains
-  a variable token (for example, Amazon Route 53's `awsdns-` names).
-- Website resource rules validate the URL hostname boundary before applying
-  domain/path patterns, so lookalike hosts such as
-  `static.klaviyo.com.attacker.test` are not trusted.
-- Existing detections are not erased when a completed scan has a core DNS error.
-- Shared edge caching is best-effort. A cache permission or storage failure never
-  changes a valid resolver answer into a missing DNS record.
+- Target infrastructure receives only credential-free HTTPS `GET` or `HEAD`
+  requests and public DNS questions. SenderStack does not authenticate, submit
+  forms, send attack payloads, execute page JavaScript, or attempt exploitation.
+- Every target and redirect hostname is resolved before HTTP access. IP literals
+  and private, loopback, link-local, documentation, carrier-grade NAT, multicast,
+  and reserved ranges are blocked.
+- Responses are bounded by timeout, redirect, and byte limits. External public
+  sources retry at most once when their community service is unavailable.
+- Every detection keeps its query, record type, signal, matched fingerprint,
+  value, plain-language meaning, confidence, and optional severity.
+- Exact hostname-boundary matching is required. `vendor.example.attacker.test`
+  cannot satisfy a rule for `vendor.example`.
+- A shared CDN, ASN, archive URL, package name, or co-occurrence is not treated
+  as proof of ownership or product use. The claim explains the limitation.
+- Unknown fingerprints are stored as learning observations. They are never
+  silently promoted into a provider claim.
+
+## Zero-cost public sources
+
+| Source | Use | Bound |
+| --- | --- | --- |
+| Cloudflare DNS-over-HTTPS | Root records, mail posture, 100+ service owners, 500-label A/AAAA/CNAME discovery, wildcard and DNSSEC denial records | 46 DNS questions per stage |
+| crt.sh | Certificate Transparency names and issuance timeline | 1 request; 1,000 stored names; 21 live resolutions |
+| RIPE Stat + RDAP.org | Prefix, ASN, network organization, and registration metadata | 8 source IPs; one domain RDAP lookup |
+| HSTS preload API | Browser preload membership | 1 request |
+| SSL Labs public API | Cached certificate and TLS grade only; never starts a new scan | 1 cache-only request |
+| Public HTTPS site | Initial HTML, headers, cookies, robots, sitemap, favicon, public paths, and five JavaScript bundles | HTTPS only, bounded bytes and redirects |
+| Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
+| npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
+| NVD | CVE leads for evidence-backed software versions | 2 version queries |
 
 ## Implemented signals
 
 | Signal | Coverage | Claim strength |
 | --- | --- | --- |
-| MX | Provider and security-gateway patterns, priorities, self-hosted indication | Confirmed or indicative |
-| SPF | Recursive includes/redirects, mechanisms, all policy, loop and lookup-limit checks | Confirmed authorization |
-| DMARC | Policy, subdomain policy, percentage, alignment, reports, and security grade | Published posture |
-| DKIM | 30 common selectors, TXT/CNAME delegation, key metadata, revoked-key handling, and selector/provider mapping | Confirmed key; provider name is indicative |
-| TXT verification | Curated clean mapping across the supplied categories | Strong historical configuration |
-| CNAME | 100+ curated labels in four stages and the supplied provider-target table | Confirmed alias |
-| NS | Common authoritative DNS providers | Confirmed authority |
-| A/AAAA | Curated published CDN/network CIDRs | Strong network evidence |
-| CAA | Common certificate-authority issuer domains | Confirmed authorization |
-| SRV | Common collaboration, mail, directory, and discovery services | Strong endpoint evidence |
-| TLSA | SMTP and HTTPS service locations | Published posture |
-| HTTPS/SVCB/NAPTR/SOA | Raw structured DNS evidence retained in the report | No vendor claim unless mapped |
-| DNSSEC | DNSKEY, DS, and authenticated-data status | Signed or validated posture |
-| MTA-STS/TLS-RPT/BIMI | Versioned TXT records | Published posture |
-| Script source | External `<script src>` host, path, filename, and query fingerprints | Confirmed embed |
-| Inline script | Pixel and SDK initialization signatures in inline JavaScript | Strong embed |
-| Embedded resource | Initial iframe, image, link, source, form, video, and audio URLs | Confirmed embed |
-| Markup | Product-specific attributes, elements, paths, and generator signatures | Strong page evidence |
-| HTTP metadata | Restricted non-sensitive server/platform response headers | Strong delivery evidence |
+| MX / SPF / DMARC / DKIM | Mail routing, recursive sender authorization, policies, common selectors, reporting, and posture | Confirmed published configuration |
+| TXT / CNAME / NS / SRV | Curated provider ownership, aliases, authority, and service targets | Confirmed or strong |
+| CT | Boundary-validated SAN/common names, issuance dates, sensitive names, bounded live resolution | Confirmed certificate history; live status separate |
+| DNS brute | 500 deterministic labels across 22 Worker-safe stages; A/AAAA answers include CNAME chains; answers identical to the random wildcard baseline are suppressed | Confirmed DNS response after wildcard rejection |
+| ASN | RIPE prefix/ASN plus RDAP organization | Strong routing evidence; shared networks are not ownership |
+| TTL / IPv6 / CAA | Operational TTL patterns, apex IPv6 posture, issuewild/iodef/absence | Confirmed records with indicative interpretation |
+| Wildcard / NSEC | Deterministic non-existent name and authenticated denial records | Confirmed DNS behavior |
+| TLS / TLS config | HTTPS reachability, HSTS header/preload, cache-only SSL Labs certificate data | Confirmed response/cache state |
+| Header / WAF | Security headers, CSP/HSTS weaknesses, passive edge signatures | Confirmed header; product is strong |
+| Cookie | Framework names and missing Secure/HttpOnly/SameSite attributes | Strong framework or confirmed header property |
+| robots / sitemap | Public directives and bounded URL inventory | Confirmed file content |
+| Path / API / well-known | Distinct 200/401/403 `HEAD` responses compared with a not-found baseline | Strong existence lead; no auth attempted |
+| JavaScript / source map | Five public bundles, APIs, analytics IDs, framework/build signatures, redacted key shapes | Strong asset evidence |
+| Favicon hash | Local Shodan-compatible MurmurHash3 value | Confirmed local fingerprint; no paid reverse lookup |
+| Wayback | Public archive URLs and sensitive historical paths | Confirmed archive observation, not current exposure |
+| Package registry | Exact namespace whose metadata contains the scanned domain | Strong association; name-only matches rejected |
+| WHOIS/RDAP | Registrar, dates, nameservers, and unredacted organization | Confirmed public registration record |
+| CVE | NVD keyword lead for an observed version | Indicative until the deployed component is validated |
+| Naming convention | SDLC, internal, CI/CD, monitoring, and remote-access patterns | Indicative purpose |
+| Co-occurrence | Explicit rule table with conservative non-product-specific inference | Indicative only |
+
+## Learning system
+
+Unmapped CNAME, MX, NS, and TXT fingerprints plus script hosts and cookie names
+are normalized and stored in `fingerprint_observations`. The join table records
+which domains produced each observation and recomputes the number of distinct
+domains. This creates a durable, ranked catalog-learning queue.
+
+The queue is intentionally separated from `domain_tools`: observation frequency
+is useful for deciding what to research, but frequency does not prove a provider
+identity. A new catalog rule still requires a reproducible public example,
+provider documentation or equivalent evidence, a lookalike rejection fixture,
+and an evidence-shape test.
 
 ## Known limits
 
-- OPENPGPKEY owner names include a hash of an individual mailbox. A domain-only
-  scan cannot enumerate them, so the report marks this as requiring a mailbox
-  rather than pretending the record is absent.
-- DKIM selectors are not discoverable through DNS enumeration. The scanner probes
-  a maintained common-selector set and reports the exact number attempted.
-- Absence after a curated CNAME or DKIM probe means "not found at the probed
-  owner name," not proof that the company does not use the product.
-- Network CIDRs change. The checked-in IP map is deliberately limited to ranges
-  with a stable public source and should record a review when changed.
-- The supplied clean planning text ends in the middle of the Bazaarvoice CNAME
-  row. Its category is treated as `Reviews`; no unseen continuation is assumed.
-- The website specification says there are four layers but ends after documenting
-  two. SenderStack implements the supplied script-source and inline-script
-  layers plus the standard static layers for embedded resources/markup and
-  response metadata.
-- Runtime-only pixels, consent-delayed tags, single-page-app navigation, and
-  scripts injected after JavaScript execution are not visible in the initial
-  HTML scan.
-- Website HTML is limited to 1.5 MB, HTTPS only, and three redirects. Every host
-  is checked against public DNS; IP literals and private, local, documentation,
-  carrier-grade NAT, link-local, and multicast ranges are blocked.
+- Public DNS has no global reverse index. SenderStack discovers records beneath
+  the supplied domain; it does not promise every unrelated domain associated
+  with a company.
+- DNS answer and authority sections are stored separately. Negative-response
+  SOA/NSEC authority data cannot become a subdomain, DKIM key, or provider
+  detection.
+- CT omits hosts without certificates. DNS brute force is wordlist-bound.
+  Passive DNS and internet-wide port indexes are excluded because useful access
+  generally depends on paid or commercially restricted datasets.
+- Cloudflare Workers do not expose the live peer certificate or raw TCP.
+  Certificate detail comes only from a free cached SSL Labs record when present.
+  AXFR and active TLS-version testing are not performed.
+- A `HEAD` response can differ from `GET`. Path findings are existence leads,
+  not vulnerability claims.
+- Runtime-only tags, consent-delayed code, and single-page navigation are not
+  visible unless their bundle contains a static signature.
+- OPENPGPKEY and arbitrary DKIM selectors cannot be enumerated from a domain
+  alone.
 
 ## Updating mappings
 
-Add or change a rule only with a reproducible DNS example or provider
-documentation. Add a fixture that proves:
+Add or promote a rule only when a fixture proves:
 
 1. the positive fingerprint is detected;
-2. a lookalike hostname/token does not match; and
-3. the emitted evidence has the correct signal, record type, query, and
-   confidence.
+2. a boundary/token lookalike is rejected; and
+3. the emitted evidence has the correct signal, record type, query, match,
+   value, and confidence.

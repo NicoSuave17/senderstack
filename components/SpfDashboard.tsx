@@ -7,31 +7,23 @@ import type {
   InventoryTool,
 } from "@/lib/inventory";
 import type { SpfEvidence } from "@/lib/spf/catalog";
+import type { LearningCandidate } from "@/lib/learning";
 import type {
   ReconResult,
   ReconStageId,
   TechnologyEvidence,
 } from "@/lib/recon/types";
+import { TECHNOLOGY_CATEGORIES } from "@/lib/recon/types";
 
 const EMPTY_INVENTORY: InventoryResponse = {
   domains: [],
   summary: {
     domainCount: 0,
     healthyCount: 0,
+    learningCandidateCount: 0,
     toolCount: 0,
     warningCount: 0,
   },
-};
-
-const STAGE_LABELS: Record<ReconStageId, string> = {
-  foundation: "Reading core DNS",
-  spf: "Tracing SPF senders",
-  mail: "Checking mail security",
-  "services-1": "Probing service aliases",
-  "services-2": "Mapping SaaS endpoints",
-  "services-3": "Inspecting infrastructure",
-  "services-4": "Finishing DNS discovery",
-  website: "Reading website technologies",
 };
 
 type Notice = {
@@ -187,19 +179,19 @@ export function SpfDashboard() {
           </span>
           <span>SenderStack</span>
         </a>
-        <span className="header-note">DNS + website technology intelligence</span>
+        <span className="header-note">Zero-cost public domain intelligence</span>
       </header>
 
       <section className="hero" id="top">
         <div className="hero-copy">
           <p className="eyebrow">
             <span className="eyebrow-dot" aria-hidden="true" />
-            DNS and website reconnaissance
+            Public domain intelligence
           </p>
           <h1>Reveal the stack behind any domain.</h1>
           <p className="hero-description">
-            Map email, infrastructure, SaaS aliases, pixels, analytics, ecommerce,
-            and security posture from public DNS and the website&apos;s initial HTML.
+            Map infrastructure, certificates, software, APIs, historical URLs,
+            security posture, and business signals from free public evidence.
           </p>
         </div>
 
@@ -238,8 +230,8 @@ export function SpfDashboard() {
             </div>
           </form>
           <p className="scanner-hint">
-            Runs eight bounded stages across DNS, mail, security, service aliases,
-            and a safe initial-page technology scan. Results save after full coverage.
+            Runs bounded, resumable public-record stages with no paid data providers.
+            Unknown fingerprints enter a learning queue instead of becoming guesses.
           </p>
           {scanProgress ? (
             <div
@@ -248,7 +240,7 @@ export function SpfDashboard() {
               role="status"
             >
               <div>
-                <span>{STAGE_LABELS[scanProgress.stage]}</span>
+                <span>{stageLabel(scanProgress.stage)}</span>
                 <strong>{scanProgress.percent}%</strong>
               </div>
               <span className="progress-track" aria-hidden="true">
@@ -280,6 +272,10 @@ export function SpfDashboard() {
             <Stat value={inventory.summary.domainCount} label="domains" />
             <Stat value={inventory.summary.toolCount} label="tools" />
             <Stat value={inventory.summary.healthyCount} label="healthy" />
+            <Stat
+              value={inventory.summary.learningCandidateCount}
+              label="learning signals"
+            />
           </div>
         </div>
 
@@ -339,15 +335,242 @@ export function SpfDashboard() {
         )}
       </section>
 
+      <LearningQueue
+        expectedCount={inventory.summary.learningCandidateCount}
+      />
+
       <footer className="site-footer">
         <p>
-          SenderStack queries public DNS and fetches one bounded HTTPS page.
-          Verification tokens and embedded scripts are evidence of configuration,
-          not proof of present-day product activity.
+          SenderStack uses free public DNS, web, certificate, registration,
+          routing, archive, package, and vulnerability sources. Every claim retains
+          its evidence; unknown signals are stored for catalog learning.
         </p>
         <a href="/api/health">System status</a>
       </footer>
     </main>
+  );
+}
+
+function LearningQueue({ expectedCount }: { expectedCount: number }) {
+  const [candidates, setCandidates] = useState<LearningCandidate[]>([]);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [providerName, setProviderName] = useState("");
+  const [category, setCategory] = useState<(typeof TECHNOLOGY_CATEGORIES)[number]>(
+    "Cloud & infrastructure",
+  );
+  const [description, setDescription] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    const response = await fetch("/api/learning?limit=100", {
+      cache: "no-store",
+    });
+    const payload = (await response.json()) as {
+      candidates?: LearningCandidate[];
+      error?: string;
+    };
+    if (!response.ok) {
+      throw new Error(payload.error ?? "Could not load learning candidates.");
+    }
+    setCandidates(payload.candidates ?? []);
+  }, []);
+
+  useEffect(() => {
+    if (expectedCount === 0) return;
+    let cancelled = false;
+    void fetch("/api/learning?limit=100", { cache: "no-store" })
+      .then(async (response) => {
+        const payload = (await response.json()) as {
+          candidates?: LearningCandidate[];
+          error?: string;
+        };
+        if (!response.ok) {
+          throw new Error(
+            payload.error ?? "Could not load learning candidates.",
+          );
+        }
+        if (!cancelled) setCandidates(payload.candidates ?? []);
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) {
+          setMessage(
+            error instanceof Error
+              ? error.message
+              : "Could not load learning candidates.",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [expectedCount, refresh]);
+
+  const observed = candidates.filter((item) => item.status === "observed");
+  const selected = observed.find((item) => item.id === selectedId) ?? null;
+
+  async function review(action: "approve" | "dismiss") {
+    if (!selected || saving) return;
+    setSaving(true);
+    setMessage(null);
+    try {
+      const response = await fetch("/api/learning", {
+        body: JSON.stringify({
+          action,
+          category,
+          description,
+          fingerprintId: selected.id,
+          providerName,
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+      });
+      const payload = (await response.json()) as {
+        candidate?: LearningCandidate;
+        error?: string;
+      };
+      if (!response.ok) {
+        throw new Error(payload.error ?? "The learning review could not be saved.");
+      }
+      setSelectedId(null);
+      setProviderName("");
+      setDescription("");
+      setMessage(
+        action === "approve"
+          ? "Fingerprint approved. Future scans will apply this catalog rule."
+          : "Fingerprint dismissed.",
+      );
+      await refresh();
+    } catch (error) {
+      setMessage(
+        error instanceof Error
+          ? error.message
+          : "The learning review could not be saved.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="learning-section" aria-labelledby="learning-title">
+      <div className="section-heading">
+        <div>
+          <p className="section-kicker">Evidence catalog</p>
+          <h2 id="learning-title">Learning queue</h2>
+        </div>
+        <span className="learning-count">
+          {expectedCount} uncatalogued signals
+        </span>
+      </div>
+      <p className="learning-intro">
+        SenderStack groups unknown DNS, script, and cookie fingerprints across
+        domains. Approve a rule only after verifying the provider; approved rules
+        are applied automatically on future scans.
+      </p>
+      {observed.length > 0 ? (
+        <div className="learning-layout">
+          <div className="learning-list" role="list">
+            {observed.slice(0, 40).map((candidate) => (
+              <button
+                className={
+                  selectedId === candidate.id
+                    ? "learning-item learning-item-selected"
+                    : "learning-item"
+                }
+                key={candidate.id}
+                onClick={() => {
+                  setSelectedId(candidate.id);
+                  setMessage(null);
+                }}
+                role="listitem"
+                type="button"
+              >
+                <span>{candidate.fingerprintType.replaceAll("-", " ")}</span>
+                <strong>{candidate.value}</strong>
+                <small>
+                  {candidate.domainCount}{" "}
+                  {candidate.domainCount === 1 ? "domain" : "domains"}
+                </small>
+              </button>
+            ))}
+          </div>
+          {selected ? (
+            <form
+              className="learning-review"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void review("approve");
+              }}
+            >
+              <div>
+                <span>Observed fingerprint</span>
+                <code>{selected.sample}</code>
+              </div>
+              <label>
+                Verified provider name
+                <input
+                  onChange={(event) => setProviderName(event.target.value)}
+                  placeholder="Provider or technology"
+                  required
+                  value={providerName}
+                />
+              </label>
+              <label>
+                Category
+                <select
+                  onChange={(event) =>
+                    setCategory(
+                      event.target.value as (typeof TECHNOLOGY_CATEGORIES)[number],
+                    )
+                  }
+                  value={category}
+                >
+                  {TECHNOLOGY_CATEGORIES.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Evidence-backed description
+                <textarea
+                  onChange={(event) => setDescription(event.target.value)}
+                  placeholder="Why this exact fingerprint identifies the provider"
+                  required
+                  rows={4}
+                  value={description}
+                />
+              </label>
+              <div className="learning-actions">
+                <button disabled={saving} type="submit">
+                  Approve rule
+                </button>
+                <button
+                  disabled={saving}
+                  onClick={() => void review("dismiss")}
+                  type="button"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="learning-placeholder">
+              Select a fingerprint to review its exact observation.
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="learning-empty">
+          {expectedCount > 0
+            ? "Loading the strongest uncatalogued signals…"
+            : "Run a full scan to begin accumulating uncatalogued fingerprints."}
+        </div>
+      )}
+      {message ? <p className="learning-message" role="status">{message}</p> : null}
+    </section>
   );
 }
 
@@ -420,7 +643,10 @@ function DomainCard({
               </span>
               <div>
                 <strong>{tool.name}</strong>
-                <span>{tool.category}</span>
+                <span>
+                  {tool.category}
+                  {tool.severity ? ` · ${tool.severity}` : ""}
+                </span>
                 <small>Seen {formatDate(tool.firstSeenAt)}</small>
               </div>
             </div>
@@ -512,6 +738,8 @@ function PostureStrip({ result }: { result: ReconResult }) {
   const mxCount =
     result.records.foundation.find((query) => query.type === "MX")?.records
       .length ?? 0;
+  const composite =
+    result.schemaVersion === 4 ? result.securityPosture.overall : null;
   return (
     <div className="posture-strip" aria-label="Domain security posture">
       <PostureItem
@@ -557,6 +785,19 @@ function PostureStrip({ result }: { result: ReconResult }) {
               : result.website
                 ? "bad"
                 : "neutral"
+        }
+      />
+      <PostureItem
+        label="Overall"
+        value={composite ? `${composite.grade} · ${composite.score}` : "legacy"}
+        tone={
+          !composite
+            ? "neutral"
+            : composite.score >= 80
+            ? "good"
+            : composite.score >= 60
+              ? "warn"
+              : "bad"
         }
       />
       <PostureItem
@@ -694,6 +935,55 @@ function DnsRecordEvidence({ result }: { result: ReconResult }) {
           </div>
         </div>
       ) : null}
+      {result.schemaVersion === 4 ? (
+        <div className="evidence-block">
+        <h4>Public intelligence</h4>
+        <div className="dns-record-list">
+          <RecordSummary
+            label="Subdomains"
+            value={`${result.publicIntelligence.subdomains.length} discovered · ${result.coverage.ctSubdomainsDiscovered} from certificates`}
+          />
+          <RecordSummary
+            label="DNS discovery"
+            value={`${result.coverage.dnsBruteLabelsAttempted} labels attempted`}
+          />
+          <RecordSummary
+            label="Network"
+            value={`${result.publicIntelligence.asns.length} ASN/prefix observations`}
+          />
+          <RecordSummary
+            label="History"
+            value={`${result.publicIntelligence.historicalUrls.length} archived URLs`}
+          />
+          <RecordSummary
+            label="Paths"
+            value={`${result.publicIntelligence.web.paths.length} distinct public responses`}
+          />
+          <RecordSummary
+            label="Learning queue"
+            value={`${result.publicIntelligence.unknownFingerprints.length} uncatalogued fingerprints`}
+          />
+          <RecordSummary
+            label="Maturity"
+            value={result.maturityAssessment.overallMaturity}
+          />
+          <RecordSummary
+            label="Business profile"
+            value={`${result.businessProfile.businessModel.join(", ")} · ${result.businessProfile.customerType}`}
+          />
+        </div>
+        </div>
+      ) : null}
+      {result.schemaVersion === 4 && result.changes.length > 0 ? (
+        <div className="evidence-block evidence-notes">
+          <h4>Changes since last scan</h4>
+          <ul>
+            {result.changes.slice(0, 30).map((change, index) => (
+              <li key={`${change.changeType}-${index}`}>{change.description}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -727,7 +1017,9 @@ function isReconResult(value: unknown): value is ReconResult {
     value &&
       typeof value === "object" &&
       "schemaVersion" in value &&
-      (value.schemaVersion === 2 || value.schemaVersion === 3),
+      (value.schemaVersion === 2 ||
+        value.schemaVersion === 3 ||
+        value.schemaVersion === 4),
   );
 }
 
@@ -795,4 +1087,33 @@ function monogram(name: string): string {
 
 function truncate(value: string, length: number): string {
   return value.length > length ? `${value.slice(0, length - 1)}…` : value;
+}
+
+function stageLabel(stage: ReconStageId): string {
+  if (stage.startsWith("dns-brute-")) {
+    return `Expanding public DNS (${stage.slice(-2)}/22)`;
+  }
+  const labels: Partial<Record<ReconStageId, string>> = {
+    asn: "Mapping public network ownership",
+    ct: "Reading Certificate Transparency",
+    cve: "Correlating observed software versions",
+    foundation: "Reading core DNS",
+    "js-analysis": "Inspecting public JavaScript",
+    learning: "Capturing unknown fingerprints",
+    mail: "Checking mail security",
+    packages: "Checking public package registries",
+    "paths-1": "Checking public paths",
+    "paths-2": "Finishing public path checks",
+    "services-1": "Probing service aliases",
+    "services-2": "Mapping SaaS endpoints",
+    "services-3": "Inspecting infrastructure",
+    "services-4": "Finishing service discovery",
+    spf: "Tracing SPF senders",
+    tls: "Reviewing TLS and HSTS",
+    wayback: "Reading public web history",
+    "web-deep": "Analyzing web security and metadata",
+    website: "Reading website technologies",
+    whois: "Reading public registration data",
+  };
+  return labels[stage] ?? "Expanding public intelligence";
 }

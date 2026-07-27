@@ -5,6 +5,9 @@ import {
   type WebsiteScanOptions,
 } from "@/lib/web/scanner";
 import {
+  runPublicIntelligenceStage,
+} from "./intelligence";
+import {
   CAA_RULES,
   CNAME_RULES,
   DKIM_SELECTOR_PROVIDERS,
@@ -38,6 +41,8 @@ import {
   type ReconStageResult,
   type TechnologyCategory,
 } from "./types";
+import { DNS_BRUTE_LABELS } from "./wordlist";
+import { synthesizePublicIntelligence } from "./synthesis";
 
 const FOUNDATION_TYPES: DnsRecordType[] = [
   "A",
@@ -219,6 +224,9 @@ const SERVICE_STAGE_SIZE = Math.ceil(CNAME_SUBDOMAINS.length / 4);
 
 export type RunStageOptions = DnsClientOptions & {
   initialDnsResults?: DnsQueryResult[];
+  priorStageResults?: Partial<Record<ReconStageId, ReconStageResult>>;
+  publicFetcher?: typeof fetch;
+  resolveAddresses?: (hostname: string) => Promise<string[]>;
   websiteOptions?: Omit<WebsiteScanOptions, "initialDnsResults">;
 };
 
@@ -248,6 +256,36 @@ export async function runReconStage(
     };
   }
 
+  if (
+    ![
+      "foundation",
+      "mail",
+      "services-1",
+      "services-2",
+      "services-3",
+      "services-4",
+    ].includes(stage)
+  ) {
+    const outcome = await runPublicIntelligenceStage(domain, stage, {
+      ...options,
+      priorStageResults: options.priorStageResults ?? {},
+    });
+    return {
+      dkim: [],
+      domain,
+      foundation: [],
+      intelligence: outcome.intelligence,
+      lookupCount: outcome.lookupCount,
+      mailRecords: [],
+      serviceRecords: [],
+      spf: null,
+      stage,
+      technologies: outcome.technologies,
+      warnings: outcome.warnings,
+      website: null,
+    };
+  }
+
   const client = new DnsClient(options);
   if (stage === "foundation") {
     const foundation = await mapWithConcurrency(
@@ -255,16 +293,26 @@ export async function runReconStage(
       6,
       (type) => client.queryOptional(domain, type),
     );
+    const wildcardName = `senderstack-${stableToken(domain)}.${domain}`;
+    const wildcardRecords = await mapWithConcurrency(
+      ["A", "AAAA"] as DnsRecordType[],
+      2,
+      (type) => client.queryOptional(wildcardName, type),
+    );
     return {
       dkim: [],
       domain,
       foundation,
       lookupCount: client.lookupCount,
       mailRecords: [],
-      serviceRecords: [],
+      serviceRecords: wildcardRecords,
       spf: null,
       stage,
-      technologies: detectFoundationTechnologies(domain, foundation),
+      technologies: mergeTechnologies(
+        detectFoundationTechnologies(domain, foundation),
+        detectWildcardDns(wildcardName, wildcardRecords),
+        detectNsecPosture(wildcardName, wildcardRecords),
+      ),
       warnings: [...client.warnings],
       website: null,
     };
@@ -322,19 +370,49 @@ export async function runReconStage(
     6,
     (subdomain) => client.queryOptional(`${subdomain}.${domain}`, "CNAME"),
   );
+  const filteredServiceRecords = suppressWildcardAnswers(
+    serviceRecords,
+    options.priorStageResults?.foundation?.serviceRecords ?? [],
+  );
   return {
     dkim: [],
     domain,
     foundation: [],
     lookupCount: client.lookupCount,
     mailRecords: [],
-    serviceRecords,
+    serviceRecords: filteredServiceRecords,
     spf: null,
     stage,
-    technologies: detectCnameTechnologies(serviceRecords),
+    technologies: detectCnameTechnologies(filteredServiceRecords),
     warnings: [...client.warnings],
     website: null,
   };
+}
+
+function suppressWildcardAnswers(
+  queries: DnsQueryResult[],
+  wildcardQueries: DnsQueryResult[],
+): DnsQueryResult[] {
+  const wildcardAnswers = new Set(
+    wildcardQueries.flatMap((query) =>
+      query.records
+        .filter((record) =>
+          record.type === "A" ||
+          record.type === "AAAA" ||
+          record.type === "CNAME",
+        )
+        .map((record) => `${record.type}:${record.data.toLowerCase()}`),
+    ),
+  );
+  if (wildcardAnswers.size === 0) return queries;
+
+  return queries.map((query) => ({
+    ...query,
+    records: query.records.filter(
+      (record) =>
+        !wildcardAnswers.has(`${record.type}:${record.data.toLowerCase()}`),
+    ),
+  }));
 }
 
 export function assembleReconResult(
@@ -421,6 +499,21 @@ export function assembleReconResult(
   const technologies = mergeTechnologies(
     ...stages.map((stage) => stage.technologies),
   );
+  const synthesized = synthesizePublicIntelligence({
+    dnssec: {
+      authenticatedData,
+      dnskeyRecords,
+      dsRecords,
+      status: dnssecStatus,
+    },
+    domain,
+    foundation,
+    mailSecurity,
+    spf,
+    spfPosture,
+    stageResults,
+    technologies,
+  });
   const domainHasAnyAnswer = foundation.some(
     (query) => query.records.length > 0,
   );
@@ -429,11 +522,21 @@ export function assembleReconResult(
   return {
     checkedDomain: domain,
     checkedAt: new Date().toISOString(),
+    businessProfile: synthesized.businessProfile,
+    changes: [],
     coverage: {
       completedStages: [...RECON_STAGE_IDS],
+      ctSubdomainsDiscovered: synthesized.publicIntelligence.subdomains.filter(
+        (host) => host.source === "ct",
+      ).length,
       dkimSelectorsProbed: DKIM_SELECTORS.length,
+      dnsBruteLabelsAttempted: DNS_BRUTE_LABELS.length,
+      pathsProbed: synthesized.publicIntelligence.web.paths.length,
+      publicSourcesQueried: 9,
       requestedStages: RECON_STAGE_IDS.length,
       subdomainsProbed: CNAME_SUBDOMAINS.length,
+      unknownFingerprintsCaptured:
+        synthesized.publicIntelligence.unknownFingerprints.length,
     },
     dnssec: {
       authenticatedData,
@@ -446,12 +549,15 @@ export function assembleReconResult(
       : null,
     lookupCount: stages.reduce((sum, stage) => sum + stage.lookupCount, 0),
     mailSecurity,
+    maturityAssessment: synthesized.maturityAssessment,
+    publicIntelligence: synthesized.publicIntelligence,
     records: {
       foundation,
       probedCnames: serviceRecords,
       srv: mailRecords.filter((query) => query.type === "SRV"),
     },
-    schemaVersion: 3,
+    schemaVersion: 4,
+    securityPosture: synthesized.securityPosture,
     spf,
     spfPosture,
     status: criticalFailure
@@ -459,7 +565,7 @@ export function assembleReconResult(
       : hasPostureWarnings
         ? "warning"
         : "healthy",
-    technologies,
+    technologies: synthesized.technologies,
     warnings: [...warnings],
     website,
   };
@@ -755,4 +861,96 @@ function dkimCategory(providerId: string): TechnologyCategory {
     return "Email hosting";
   }
   return "Email delivery";
+}
+
+function detectWildcardDns(
+  query: string,
+  records: DnsQueryResult[],
+): DetectedTechnology[] {
+  const answers = records.flatMap((result) =>
+    result.records.filter(
+      (record) =>
+        record.type === "A" ||
+        record.type === "AAAA" ||
+        record.type === "CNAME",
+    ),
+  );
+  if (answers.length === 0) return [];
+  return [
+    technologyFromEvidence(
+      {
+        category: "Security",
+        description:
+          "A deterministic non-existent hostname resolved, indicating wildcard DNS.",
+        hasLogin: null,
+        homepage: null,
+        id: "wildcard-dns",
+        name: "Wildcard DNS",
+        severity: "low",
+      },
+      {
+        confidence: "confirmed",
+        match: query,
+        meaning:
+          "Wildcard DNS can make brute-force discoveries ambiguous, so matching hostnames are retained with explicit evidence rather than assumed to exist.",
+        query,
+        recordType:
+          answers[0].type === "AAAA"
+            ? "AAAA"
+            : answers[0].type === "CNAME"
+              ? "CNAME"
+              : "A",
+        signal: "wildcard",
+        value: answers.map((record) => record.data).join(", "),
+      },
+    ),
+  ];
+}
+
+function detectNsecPosture(
+  query: string,
+  records: DnsQueryResult[],
+): DetectedTechnology[] {
+  const nsecRecords = records.flatMap((result) =>
+    [...result.records, ...result.authorityRecords].filter(
+      (record) => record.type === "NSEC" || record.type === "NSEC3",
+    ),
+  );
+  return nsecRecords.slice(0, 5).map((record) =>
+    technologyFromEvidence(
+      {
+        category: "Security",
+        description:
+          record.type === "NSEC"
+            ? "A negative DNS response exposed an NSEC chain entry."
+            : "The zone uses NSEC3 for authenticated denial of existence.",
+        hasLogin: null,
+        homepage: null,
+        id: `dnssec-${record.type.toLowerCase()}`,
+        name: record.type === "NSEC" ? "NSEC zone exposure" : "NSEC3 denial records",
+        severity: record.type === "NSEC" ? "low" : "informational",
+      },
+      {
+        confidence: "confirmed",
+        match: record.type,
+        meaning:
+          record.type === "NSEC"
+            ? "NSEC names may enable bounded public zone enumeration; SenderStack does not perform offline cracking."
+            : "NSEC3 resists direct zone walking; offline hash cracking is outside this service.",
+        query,
+        recordType: record.type === "NSEC3" ? "NSEC3" : "NSEC",
+        signal: "nsec",
+        value: record.data,
+      },
+    ),
+  );
+}
+
+function stableToken(value: string): string {
+  let hash = 2166136261;
+  for (const character of value) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
 }

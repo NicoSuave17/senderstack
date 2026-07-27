@@ -1,4 +1,3 @@
-import { normalizeDomainInput } from "@/lib/domain";
 import { DnsClient } from "@/lib/recon/dns";
 import type {
   DetectedTechnology,
@@ -9,6 +8,10 @@ import {
   detectWebsiteTechnologies,
   type WebsiteCandidate,
 } from "./catalog";
+import {
+  assertPublicHost,
+  UnsafePublicTargetError,
+} from "./safe-fetch";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_HTML_BYTES = 1_500_000;
@@ -143,7 +146,7 @@ export async function scanWebsite(
   } catch (error) {
     const message = errorMessage(error);
     const blocked =
-      error instanceof UnsafeWebsiteTargetError ||
+      error instanceof UnsafePublicTargetError ||
       error instanceof UnsupportedWebsiteResponseError;
     return {
       lookupCount,
@@ -245,7 +248,7 @@ async function fetchWebsiteHtml(
         nextUrl.username ||
         nextUrl.password
       ) {
-        throw new UnsafeWebsiteTargetError(
+        throw new UnsafePublicTargetError(
           "Website redirect was blocked because it was not a credential-free HTTPS URL.",
         );
       }
@@ -374,35 +377,6 @@ function extractWebsiteCandidates(
   };
 }
 
-async function assertPublicHost(
-  hostname: string,
-  resolveAddresses: (hostname: string) => Promise<string[]>,
-): Promise<void> {
-  let normalized: string;
-  try {
-    normalized = normalizeDomainInput(hostname);
-  } catch {
-    throw new UnsafeWebsiteTargetError(
-      "Website host was blocked because it is not a public domain name.",
-    );
-  }
-  if (normalized !== hostname.toLowerCase().replace(/\.$/, "")) {
-    throw new UnsafeWebsiteTargetError(
-      "Website host was blocked because it could not be normalized safely.",
-    );
-  }
-
-  const addresses = await resolveAddresses(normalized);
-  if (addresses.length === 0) {
-    throw new Error("Website host has no public A or AAAA address.");
-  }
-  if (addresses.some((address) => !isPublicAddress(address))) {
-    throw new UnsafeWebsiteTargetError(
-      "Website host resolves to a private, local, or reserved network address.",
-    );
-  }
-}
-
 function addressesFromDns(results: DnsQueryResult[]): string[] {
   return [
     ...new Set(
@@ -413,115 +387,6 @@ function addressesFromDns(results: DnsQueryResult[]): string[] {
       ),
     ),
   ];
-}
-
-function isPublicAddress(address: string): boolean {
-  if (address.includes(":")) return isPublicIpv6(address);
-  const octets = address.split(".").map(Number);
-  if (
-    octets.length !== 4 ||
-    octets.some(
-      (octet) => !Number.isInteger(octet) || octet < 0 || octet > 255,
-    )
-  ) {
-    return false;
-  }
-  const [a, b, c] = octets;
-  if (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a >= 224 ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 192 && b === 0 && c === 0) ||
-    (a === 192 && b === 0 && c === 2) ||
-    (a === 198 && (b === 18 || b === 19)) ||
-    (a === 198 && b === 51 && c === 100) ||
-    (a === 203 && b === 0 && c === 113)
-  ) {
-    return false;
-  }
-  return true;
-}
-
-function isPublicIpv6(address: string): boolean {
-  const value = ipv6ToBigInt(address);
-  if (value === null || value === BigInt(0) || value === BigInt(1)) return false;
-  if (
-    inIpv6Prefix(value, "fc00", 7) ||
-    inIpv6Prefix(value, "fe80", 10) ||
-    inIpv6Prefix(value, "fec0", 10) ||
-    inIpv6Prefix(value, "ff00", 8) ||
-    inIpv6Prefix(value, "2001:db8", 32) ||
-    inIpv6Prefix(value, "2001:0000", 32) ||
-    inIpv6Prefix(value, "2002", 16)
-  ) {
-    return false;
-  }
-
-  const upper96 = value >> BigInt(32);
-  if (upper96 === BigInt(0)) return false;
-  if (upper96 === BigInt("0xffff")) {
-    const ipv4 = Number(value & BigInt("0xffffffff"));
-    return isPublicAddress(
-      [
-        (ipv4 >>> 24) & 255,
-        (ipv4 >>> 16) & 255,
-        (ipv4 >>> 8) & 255,
-        ipv4 & 255,
-      ].join("."),
-    );
-  }
-  return true;
-}
-
-function ipv6ToBigInt(address: string): bigint | null {
-  let normalized = address.toLowerCase();
-  const embeddedIpv4 = normalized.match(/(\d+\.\d+\.\d+\.\d+)$/);
-  if (embeddedIpv4) {
-    const octets = embeddedIpv4[1].split(".").map(Number);
-    if (
-      octets.length !== 4 ||
-      octets.some(
-        (octet) => !Number.isInteger(octet) || octet < 0 || octet > 255,
-      )
-    ) {
-      return null;
-    }
-    const high = ((octets[0] << 8) | octets[1]).toString(16);
-    const low = ((octets[2] << 8) | octets[3]).toString(16);
-    normalized = normalized.replace(embeddedIpv4[1], `${high}:${low}`);
-  }
-
-  const halves = normalized.split("::");
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(":") : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
-  const missing = 8 - left.length - right.length;
-  if (missing < 0 || (halves.length === 1 && missing !== 0)) return null;
-  const groups = [
-    ...left,
-    ...Array.from({ length: missing }, () => "0"),
-    ...right,
-  ];
-  if (groups.length !== 8) return null;
-
-  let result = BigInt(0);
-  for (const group of groups) {
-    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
-    result = (result << BigInt(16)) | BigInt(`0x${group}`);
-  }
-  return result;
-}
-
-function inIpv6Prefix(value: bigint, prefix: string, bits: number): boolean {
-  const base = ipv6ToBigInt(prefix.includes("::") ? prefix : `${prefix}::`);
-  if (base === null) return false;
-  const shift = BigInt(128 - bits);
-  return value >> shift === base >> shift;
 }
 
 async function readBoundedBody(
@@ -619,5 +484,4 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Website scan failed.";
 }
 
-class UnsafeWebsiteTargetError extends Error {}
 class UnsupportedWebsiteResponseError extends Error {}

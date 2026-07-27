@@ -4,6 +4,13 @@ export type ReconStatus = "error" | "healthy" | "warning";
 
 export type Confidence = "confirmed" | "strong" | "indicative";
 
+export type Severity =
+  | "critical"
+  | "high"
+  | "informational"
+  | "low"
+  | "medium";
+
 export type TechnologyCategory =
   | "A/B testing"
   | "Advertising"
@@ -49,6 +56,52 @@ export type TechnologyCategory =
   | "Video"
   | "Web framework";
 
+export const TECHNOLOGY_CATEGORIES = [
+  "A/B testing",
+  "Advertising",
+  "Analytics",
+  "Authentication",
+  "Blog",
+  "CDN",
+  "Certificate authority",
+  "CMS",
+  "Cloud & infrastructure",
+  "Collaboration",
+  "Communications",
+  "Community",
+  "CRM & marketing",
+  "Design",
+  "Documentation",
+  "Ecommerce",
+  "Education",
+  "Email delivery",
+  "Email hosting",
+  "Email security",
+  "Error tracking",
+  "eSignature",
+  "File storage",
+  "Forms",
+  "Helpdesk",
+  "Hosting",
+  "HR & recruiting",
+  "Monitoring",
+  "Payments",
+  "Personalization",
+  "Productivity suite",
+  "Push notifications",
+  "Realtime",
+  "Reviews",
+  "Scheduling",
+  "Search",
+  "Search & webmaster",
+  "Security",
+  "Social media",
+  "Status page",
+  "Subscriptions",
+  "Video",
+  "Web framework",
+] as const satisfies readonly TechnologyCategory[];
+
 export type TechnologyEvidence = {
   confidence: Confidence;
   match: string;
@@ -60,26 +113,61 @@ export type TechnologyEvidence = {
     | "CAA"
     | "CNAME"
     | "MX"
+    | "NSEC"
+    | "NSEC3"
     | "NS"
     | "SRV"
     | "TXT"
     | "HTML"
-    | "HTTP";
+    | "HTTP"
+    | "API"
+    | "FILE"
+    | "RDAP"
+    | "TLS";
   signal:
+    | "api-discovery"
+    | "asn"
+    | "axfr"
     | "caa"
     | "cname"
+    | "cookie"
+    | "ct"
+    | "cve"
     | "dkim"
+    | "dns-brute"
+    | "dns-feature"
     | "embedded-resource"
+    | "error-page"
+    | "favicon-hash"
     | "header"
     | "inline-script"
     | "ip"
+    | "ipv6"
+    | "js-bundle"
+    | "json-ld"
     | "markup"
+    | "metadata"
     | "mx"
+    | "naming-convention"
+    | "nsec"
     | "ns"
+    | "package-registry"
+    | "path-probe"
+    | "robots"
     | "script-src"
+    | "sitemap"
+    | "source-map"
     | "spf"
     | "srv"
-    | "txt";
+    | "tls"
+    | "tls-config"
+    | "ttl"
+    | "txt"
+    | "waf"
+    | "wayback"
+    | "well-known"
+    | "whois"
+    | "wildcard";
   value: string;
 };
 
@@ -91,6 +179,7 @@ export type DetectedTechnology = {
   homepage: string | null;
   id: string;
   name: string;
+  severity?: Severity;
 };
 
 export type DnsRecordType =
@@ -103,7 +192,10 @@ export type DnsRecordType =
   | "HTTPS"
   | "MX"
   | "NAPTR"
+  | "NSEC"
+  | "NSEC3"
   | "NS"
+  | "PTR"
   | "SOA"
   | "SRV"
   | "SVCB"
@@ -119,6 +211,7 @@ export type DnsRecord = {
 
 export type DnsQueryResult = {
   authenticatedData: boolean;
+  authorityRecords: DnsRecord[];
   name: string;
   records: DnsRecord[];
   responseCode: number;
@@ -195,9 +288,156 @@ export type ReconRecords = {
 
 export type ReconCoverage = {
   completedStages: ReconStageId[];
+  ctSubdomainsDiscovered: number;
   dkimSelectorsProbed: number;
+  dnsBruteLabelsAttempted: number;
+  pathsProbed: number;
+  publicSourcesQueried: number;
   requestedStages: number;
   subdomainsProbed: number;
+  unknownFingerprintsCaptured: number;
+};
+
+export type DiscoveredHost = {
+  addresses: string[];
+  cname: string | null;
+  firstSeen: string | null;
+  hostname: string;
+  lastSeen: string | null;
+  sensitive: boolean;
+  source: "ct" | "dns-brute" | "nsec" | "service" | "tls";
+};
+
+export type AsnRecord = {
+  asn: string;
+  classification: "cloud" | "company" | "shared" | "unknown";
+  orgName: string;
+  prefix: string;
+  sourceIp: string;
+};
+
+export type CertificateRecord = {
+  expiresAt: string | null;
+  grade: string | null;
+  issuer: string | null;
+  sans: string[];
+  source: "ct" | "https" | "ssllabs-cache";
+  subject: string | null;
+};
+
+export type PathProbeRecord = {
+  contentType: string | null;
+  path: string;
+  statusCode: number;
+};
+
+export type PublicWebProfile = {
+  analyticsIds: string[];
+  apiEndpoints: string[];
+  cookieNames: string[];
+  faviconHash: number | null;
+  headers: Record<string, string>;
+  hreflangs: string[];
+  metadata: Record<string, string>;
+  paths: PathProbeRecord[];
+  robotsPaths: string[];
+  scriptSources: string[];
+  sitemapUrls: string[];
+};
+
+export type WhoisRecord = {
+  createdAt: string | null;
+  expiresAt: string | null;
+  nameServers: string[];
+  organization: string | null;
+  registrar: string | null;
+  updatedAt: string | null;
+};
+
+export type HistoricalUrl = {
+  firstSeen: string | null;
+  lastSeen: string | null;
+  statusCode: number | null;
+  url: string;
+};
+
+export type PackageRecord = {
+  ecosystem: "docker" | "maven" | "npm" | "pypi" | "rubygems";
+  name: string;
+  sourceUrl: string;
+};
+
+export type VulnerabilityRecord = {
+  cveId: string;
+  cvssScore: number | null;
+  description: string;
+  matchedTechnology: string;
+};
+
+export type UnknownFingerprint = {
+  fingerprintType:
+    | "cname-suffix"
+    | "cookie-name"
+    | "header"
+    | "mx-suffix"
+    | "ns-suffix"
+    | "script-host"
+    | "txt-prefix";
+  sample: string;
+  value: string;
+};
+
+export type PublicIntelligence = {
+  asns: AsnRecord[];
+  certificates: CertificateRecord[];
+  historicalUrls: HistoricalUrl[];
+  packages: PackageRecord[];
+  subdomains: DiscoveredHost[];
+  unknownFingerprints: UnknownFingerprint[];
+  vulnerabilities: VulnerabilityRecord[];
+  web: PublicWebProfile;
+  whois: WhoisRecord | null;
+};
+
+export type Grade = "A" | "B" | "C" | "D" | "F";
+
+export type SecurityPosture = {
+  dnsSecurity: { findings: string[]; grade: Grade };
+  emailSecurity: { findings: string[]; grade: Grade };
+  infrastructureExposure: { findings: string[]; grade: Grade };
+  overall: { grade: Grade; score: number };
+  tlsSecurity: { findings: string[]; grade: Grade };
+  webSecurity: { findings: string[]; grade: Grade };
+};
+
+export type BusinessProfile = {
+  businessModel: string[];
+  companyStage: string;
+  customerType: string;
+  hiringStatus: string;
+  keyVendors: string[];
+  targetMarkets: string[];
+  techSophistication: string;
+};
+
+export type MaturityAssessment = {
+  devopsMaturity: "advanced" | "basic" | "standard" | "unknown";
+  dnsMaturity: "legacy" | "modern" | "standard";
+  emailMaturity: "basic" | "enterprise" | "legacy" | "standard";
+  hostingMaturity: "cloud" | "cloud-native" | "legacy" | "traditional";
+  overallMaturity:
+    | "enterprise"
+    | "growth"
+    | "legacy"
+    | "small-business"
+    | "startup";
+  securityMaturity: "basic" | "developing" | "mature" | "none";
+  signals: string[];
+};
+
+export type DomainChange = {
+  changeType: "dns" | "posture" | "subdomain" | "technology";
+  description: string;
 };
 
 export type WebsiteScanReport = {
@@ -224,8 +464,13 @@ export type ReconResult = {
   error: string | null;
   lookupCount: number;
   mailSecurity: MailSecurityReport;
+  businessProfile: BusinessProfile;
+  changes: DomainChange[];
+  maturityAssessment: MaturityAssessment;
+  publicIntelligence: PublicIntelligence;
   records: ReconRecords;
-  schemaVersion: 2 | 3;
+  schemaVersion: 2 | 3 | 4;
+  securityPosture: SecurityPosture;
   spf: SpfResolution;
   spfPosture: SpfPosture;
   status: ReconStatus;
@@ -233,6 +478,31 @@ export type ReconResult = {
   warnings: string[];
   website?: WebsiteScanReport;
 };
+
+export const DNS_BRUTE_STAGE_IDS = [
+  "dns-brute-01",
+  "dns-brute-02",
+  "dns-brute-03",
+  "dns-brute-04",
+  "dns-brute-05",
+  "dns-brute-06",
+  "dns-brute-07",
+  "dns-brute-08",
+  "dns-brute-09",
+  "dns-brute-10",
+  "dns-brute-11",
+  "dns-brute-12",
+  "dns-brute-13",
+  "dns-brute-14",
+  "dns-brute-15",
+  "dns-brute-16",
+  "dns-brute-17",
+  "dns-brute-18",
+  "dns-brute-19",
+  "dns-brute-20",
+  "dns-brute-21",
+  "dns-brute-22",
+] as const;
 
 export const RECON_STAGE_IDS = [
   "foundation",
@@ -243,11 +513,25 @@ export const RECON_STAGE_IDS = [
   "services-3",
   "services-4",
   "website",
+  "ct",
+  ...DNS_BRUTE_STAGE_IDS,
+  "asn",
+  "tls",
+  "web-deep",
+  "paths-1",
+  "paths-2",
+  "js-analysis",
+  "wayback",
+  "packages",
+  "whois",
+  "cve",
+  "learning",
 ] as const;
 
 export type ReconStageId = (typeof RECON_STAGE_IDS)[number];
 
 export type ReconStageResult = {
+  intelligence?: Partial<PublicIntelligence>;
   dkim: DkimFinding[];
   domain: string;
   foundation: DnsQueryResult[];

@@ -15,6 +15,99 @@ export type FingerprintRule = {
   patterns: string[];
 };
 
+export type CoOccurrenceRule = {
+  category: TechnologyCategory;
+  confidence: "indicative";
+  inferredName: string;
+  inferredTechnologyId: string;
+  meaning: string;
+  triggerTechnologyId: string;
+};
+
+export const CO_OCCURRENCE_RULES: CoOccurrenceRule[] = [
+  {
+    category: "CRM & marketing",
+    confidence: "indicative",
+    inferredName: "Ecommerce lifecycle marketing",
+    inferredTechnologyId: "inferred-ecommerce-lifecycle-marketing",
+    meaning:
+      "Shopify commonly participates in a broader lifecycle-marketing stack; this is an inference, not a claim that a specific ESP is installed.",
+    triggerTechnologyId: "shopify",
+  },
+  {
+    category: "Cloud & infrastructure",
+    confidence: "indicative",
+    inferredName: "Serverless application infrastructure",
+    inferredTechnologyId: "inferred-serverless-infrastructure",
+    meaning:
+      "A Next.js deployment commonly uses serverless or edge functions when paired with managed hosting.",
+    triggerTechnologyId: "next-js-bundle",
+  },
+  {
+    category: "Cloud & infrastructure",
+    confidence: "indicative",
+    inferredName: "Broader AWS footprint",
+    inferredTechnologyId: "inferred-aws-footprint",
+    meaning:
+      "CloudFront is frequently combined with other AWS services; no specific unobserved service is asserted.",
+    triggerTechnologyId: "aws-cloudfront",
+  },
+  {
+    category: "Web framework",
+    confidence: "indicative",
+    inferredName: "PHP application stack",
+    inferredTechnologyId: "inferred-php-stack",
+    meaning:
+      "WordPress normally runs on PHP and a relational database, but the database product is not observable from this signal.",
+    triggerTechnologyId: "wordpress",
+  },
+  {
+    category: "Web framework",
+    confidence: "indicative",
+    inferredName: "JavaScript build pipeline",
+    inferredTechnologyId: "inferred-js-build-pipeline",
+    meaning:
+      "A React frontend normally uses a bundler or compiler; the specific build tool remains unknown unless separately fingerprinted.",
+    triggerTechnologyId: "react",
+  },
+  {
+    category: "Authentication",
+    confidence: "indicative",
+    inferredName: "Microsoft identity ecosystem",
+    inferredTechnologyId: "inferred-microsoft-identity",
+    meaning:
+      "Microsoft 365 commonly uses Microsoft Entra ID for identity, but this scan did not directly authenticate or query the tenant.",
+    triggerTechnologyId: "microsoft-365",
+  },
+  {
+    category: "Cloud & infrastructure",
+    confidence: "indicative",
+    inferredName: "Google organizational ecosystem",
+    inferredTechnologyId: "inferred-google-ecosystem",
+    meaning:
+      "Google Workspace indicates an organizational Google tenant; it does not prove Google Cloud workloads.",
+    triggerTechnologyId: "google-workspace",
+  },
+  {
+    category: "Subscriptions",
+    confidence: "indicative",
+    inferredName: "Online billing infrastructure",
+    inferredTechnologyId: "inferred-online-billing",
+    meaning:
+      "Stripe indicates online payment infrastructure; subscription billing is possible but not assumed as confirmed.",
+    triggerTechnologyId: "stripe",
+  },
+  {
+    category: "CRM & marketing",
+    confidence: "indicative",
+    inferredName: "Marketing automation operation",
+    inferredTechnologyId: "inferred-marketing-automation",
+    meaning:
+      "HubSpot is evidence of a managed marketing or CRM operation.",
+    triggerTechnologyId: "hubspot",
+  },
+];
+
 const r = (
   id: string,
   name: string,

@@ -37,6 +37,7 @@ export const tools = sqliteTable("tools", {
   description: text("description").notNull(),
   homepage: text("homepage"),
   hasLogin: integer("has_login", { mode: "boolean" }),
+  severity: text("severity"),
 });
 
 export const domainTools = sqliteTable(
@@ -90,4 +91,151 @@ export const checks = sqliteTable(
     createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
   },
   (table) => [index("checks_domain_checked_idx").on(table.domainId, table.checkedAt)],
+);
+
+export const ctSubdomains = sqliteTable(
+  "ct_subdomains",
+  {
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    subdomain: text("subdomain").notNull(),
+    source: text("source").notNull(),
+    addressesJson: text("addresses_json").notNull().default("[]"),
+    cname: text("cname"),
+    firstSeenInCt: text("first_seen_in_ct"),
+    lastSeenInCt: text("last_seen_in_ct"),
+    sensitive: integer("sensitive", { mode: "boolean" }).notNull().default(false),
+    lastCheckedAt: integer("last_checked_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domainId, table.subdomain] }),
+    index("ct_subdomains_domain_source_idx").on(table.domainId, table.source),
+    index("ct_subdomains_subdomain_idx").on(table.subdomain),
+  ],
+);
+
+export const domainAsns = sqliteTable(
+  "domain_asns",
+  {
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    asn: text("asn").notNull(),
+    orgName: text("org_name").notNull(),
+    prefix: text("prefix").notNull(),
+    classification: text("classification").notNull(),
+    sourceIp: text("source_ip").notNull(),
+    firstSeenAt: integer("first_seen_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domainId, table.asn, table.prefix] }),
+    index("domain_asns_domain_idx").on(table.domainId),
+    index("domain_asns_asn_idx").on(table.asn),
+  ],
+);
+
+export const domainCertificates = sqliteTable(
+  "domain_certificates",
+  {
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    source: text("source").notNull(),
+    subject: text("subject").notNull().default(""),
+    issuer: text("issuer"),
+    expiresAt: text("expires_at"),
+    grade: text("grade"),
+    sansJson: text("sans_json").notNull().default("[]"),
+    firstSeenAt: integer("first_seen_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domainId, table.source, table.subject] }),
+    index("domain_certificates_domain_idx").on(table.domainId),
+    index("domain_certificates_expiry_idx").on(table.expiresAt),
+  ],
+);
+
+export const domainWhois = sqliteTable("domain_whois", {
+  domainId: text("domain_id")
+    .primaryKey()
+    .references(() => domains.id, { onDelete: "cascade" }),
+  organization: text("organization"),
+  registrar: text("registrar"),
+  createdAt: text("created_at"),
+  expiresAt: text("expires_at"),
+  updatedAt: text("updated_at"),
+  nameServersJson: text("name_servers_json").notNull().default("[]"),
+  lastCheckedAt: integer("last_checked_at").notNull(),
+});
+
+export const fingerprintObservations = sqliteTable(
+  "fingerprint_observations",
+  {
+    id: text("id").primaryKey(),
+    fingerprintType: text("fingerprint_type").notNull(),
+    value: text("value").notNull(),
+    sample: text("sample").notNull(),
+    status: text("status").notNull().default("observed"),
+    providerId: text("provider_id"),
+    providerName: text("provider_name"),
+    category: text("category"),
+    description: text("description"),
+    homepage: text("homepage"),
+    approvedAt: integer("approved_at"),
+    firstSeenAt: integer("first_seen_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+    domainCount: integer("domain_count").notNull().default(1),
+  },
+  (table) => [
+    uniqueIndex("fingerprint_observations_type_value_unique").on(
+      table.fingerprintType,
+      table.value,
+    ),
+    index("fingerprint_observations_status_domains_idx").on(
+      table.status,
+      table.domainCount,
+    ),
+  ],
+);
+
+export const domainFingerprintObservations = sqliteTable(
+  "domain_fingerprint_observations",
+  {
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    fingerprintId: text("fingerprint_id")
+      .notNull()
+      .references(() => fingerprintObservations.id, { onDelete: "cascade" }),
+    firstSeenAt: integer("first_seen_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domainId, table.fingerprintId] }),
+    index("domain_fingerprint_domain_idx").on(table.domainId),
+  ],
+);
+
+export const domainChanges = sqliteTable(
+  "domain_changes",
+  {
+    id: text("id").primaryKey(),
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    changeType: text("change_type").notNull(),
+    description: text("description").notNull(),
+    detectedAt: integer("detected_at").notNull(),
+    previousCheckId: text("previous_check_id"),
+    currentCheckId: text("current_check_id").notNull(),
+  },
+  (table) => [
+    index("domain_changes_domain_detected_idx").on(
+      table.domainId,
+      table.detectedAt,
+    ),
+  ],
 );

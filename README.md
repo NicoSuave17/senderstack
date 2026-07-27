@@ -1,26 +1,32 @@
 # SenderStack
 
-SenderStack takes a public domain and builds a dated, evidence-backed technology
-inventory using public DNS plus a bounded fetch of the website's initial HTML.
+SenderStack turns a public domain into a dated, evidence-backed inventory of
+technology, infrastructure, security posture, and business signals. It uses
+free public records only; no paid enrichment provider or API key is required.
 
-The scanner covers:
+## Coverage
 
-- inbound email routing from MX;
-- recursive SPF includes and redirects;
-- DMARC policy, common DKIM selectors, MTA-STS, TLS-RPT, BIMI, and TLSA;
-- DNS provider, certificate authority, DNSSEC, and SOA posture;
-- A/AAAA network ranges, HTTPS/SVCB, NAPTR, and common SRV services;
-- TXT ownership-verification fingerprints; and
-- 100+ curated subdomain CNAME probes across hosting, support, analytics,
-  ecommerce, collaboration, recruiting, documentation, and communications;
-- external script sources and inline pixel/SDK initialization signatures;
-- iframe, image, form, stylesheet, and other embedded-resource URLs; and
-- product-specific markup plus a restricted set of non-sensitive response
-  headers.
+The scanner combines:
 
-Every domain retains its original `added_at`, latest `last_checked_at`, immutable
-scan history, active technologies, evidence, and per-technology
-`first_seen_at`/`last_seen_at` timestamps.
+- root DNS, recursive SPF, DMARC, common DKIM, DNSSEC, CAA, SRV, TLSA,
+  HTTPS/SVCB, NAPTR, and provider fingerprints;
+- 100+ curated service-owner probes plus a 500-label A/AAAA/CNAME discovery
+  wordlist;
+- Certificate Transparency names and issuance history from crt.sh;
+- public ASN, prefix, network, and domain-registration data from RIPE Stat and
+  RDAP;
+- HTTPS reachability, HSTS/preload, cache-only SSL Labs data, security headers,
+  passive WAF signals, cookies, metadata, JSON-LD, robots, sitemap, favicon,
+  public paths, APIs, and five bounded JavaScript bundles;
+- public Wayback history, exact package-registry associations, and NVD leads for
+  observed software versions;
+- composite email/web/DNS/TLS/exposure grades, business-profile inference,
+  infrastructure maturity, and scan-to-scan change detection; and
+- a durable learning queue for unknown DNS, script, header, and cookie
+  fingerprints.
+
+Every claim keeps the exact evidence that produced it. Unknown observations are
+stored for catalog improvement rather than mislabeled as a provider.
 
 ## Local development
 
@@ -30,98 +36,88 @@ npm run dev
 ```
 
 Open `http://localhost:3000`. The local Cloudflare runtime creates a
-project-local D1 database from the `DB` binding declared in
-`.openai/hosting.json`.
+project-local D1 database from the `DB` binding in `.openai/hosting.json`.
 
 ## Verification
 
 ```bash
 npm test
+npm run lint
+npm run types
 ```
 
-The suite covers input normalization, DNS JSON decoding, SPF parsing and
-recursion, loop and lookup-limit handling, staged reconnaissance, website
-fingerprints, private-network blocking, bounded redirects, false-positive
-rejection, DMARC/DKIM/DNSSEC assembly, the production build, and rendered
-product metadata.
-
-Run `npm run types` after changing Cloudflare bindings. The dedicated
-`wrangler.types.jsonc` mirrors the bindings used by the Sites/Vite runtime.
+Tests cover parsing, recursive SPF limits, staged reconnaissance, public-source
+fixtures, hostname-boundary rejection, evidence shape, private-network blocking,
+500-label coverage, website fingerprints, production build output, and product
+metadata.
 
 ## Why scans are staged
 
-A comprehensive scan needs more DNS questions than a Cloudflare Workers Free
-invocation's 50 external-subrequest limit. One UI action therefore runs eight
-ordered API requests:
+Cloudflare Workers Free allows 50 external subrequests per invocation.
+SenderStack therefore runs 42 ordered, resumable requests:
 
-1. core/root DNS;
-2. recursive SPF;
-3. mail and transport security;
-4. four bounded CNAME-probe groups; and
-5. one bounded public-website HTML scan.
+1. the original eight DNS, mail, service, and website stages;
+2. one Certificate Transparency stage;
+3. twenty-two DNS-discovery stages, each resolving at most 23 labels with A and
+   AAAA questions (CNAME chains are parsed from those answers);
+4. ASN, TLS, deep-web, two path, JavaScript, Wayback, package, RDAP, and CVE
+   stages; and
+5. one no-network learning stage.
 
-Partial results are stored in `recon_scans`. A domain's durable inventory and
-check history are updated only after every stage completes. Each stage is
-idempotent and limited to at most 46 DNS questions with no more than six
-simultaneous resolver connections.
+Each stage is idempotent, stores partial state in `recon_scans`, and stays below
+46 DNS questions with at most six concurrent resolver connections. Durable
+inventory updates only after full coverage.
 
 ## API
 
-`POST /api/recon` and `POST /api/domains` accept the same staged contract.
+`POST /api/recon` and `POST /api/domains` share the staged contract.
 
-Start a scan:
+Start:
 
 ```json
 {"domain":"example.com","stage":"foundation"}
 ```
 
-The response contains `scanId`, `progress`, and `nextStage`. Send the next
-request with all three domain/session fields:
+Continue with the returned `scanId` and `nextStage` until `complete` is `true`:
 
 ```json
 {
-  "domain":"example.com",
-  "scanId":"<returned scanId>",
-  "stage":"spf"
+  "domain": "example.com",
+  "scanId": "<returned scanId>",
+  "stage": "spf"
 }
 ```
 
-Continue until `complete` is `true`. The final response includes the saved
-domain inventory item and the full schema-version-3 reconnaissance report.
-`GET /api/recon?scanId=...` returns session status and the final structured
-result when complete.
+The final response contains the saved inventory record and a schema-version-4
+report. `GET /api/recon?scanId=...` resumes or inspects a session.
 
-## Data model
+`GET /api/learning` returns ranked unknown fingerprints. `POST /api/learning`
+accepts an `approve` action with a verified provider name, category, and
+description, or a `dismiss` action. Only approved fingerprints are applied to
+future scans.
 
-- `domains`: one durable inventory record per normalized domain.
-- `tools`: normalized technology catalog metadata.
-- `domain_tools`: active detections, evidence, and first/last-seen timestamps.
-- `checks`: immutable completed-scan history.
-- `recon_scans`: resumable, short-lived staged-scan state.
+## Durable data
 
-The application initializes the schema defensively at runtime and keeps Drizzle
-migrations under `drizzle/`.
+- `domains`, `tools`, `domain_tools`: current dated inventory.
+- `checks`, `domain_changes`: immutable scan history and comparisons.
+- `recon_scans`: resumable stage state.
+- `ct_subdomains`, `domain_asns`, `domain_certificates`, `domain_whois`:
+  structured public-intelligence records.
+- `fingerprint_observations`, `domain_fingerprint_observations`: ranked,
+  evidence-preserving catalog-learning data.
 
-## Detection semantics
+Runtime initialization is defensive and Drizzle migrations are stored under
+`drizzle/`.
 
-Each detection includes:
+## Cost and source policy
 
-- signal (`mx`, `spf`, `txt`, `cname`, `ns`, `caa`, `ip`, `dkim`, `srv`,
-  `script-src`, `inline-script`, `embedded-resource`, `markup`, or `header`);
-- record type and exact query;
-- matched fingerprint and public DNS value;
-- a plain-language meaning; and
-- confidence (`confirmed`, `strong`, or `indicative`).
+No runtime API keys are needed. Paid-source integrations such as Shodan,
+SecurityTrails, HIBP, DomainTools, WhoisXML, BuiltWith, and commercial passive
+DNS are intentionally absent. See
+[`docs/detection-coverage.md`](docs/detection-coverage.md) for claim strengths,
+limits, and the rule-promotion policy.
 
-Verification records show that a domain was configured with a service at some
-point; they do not prove present-day activity. The website stage analyzes only
-the initial HTML response: scripts or pixels created later by executing
-JavaScript are outside its coverage. A shared CDN IP range identifies the
-network serving the DNS address, not the origin host. See
-[`docs/detection-coverage.md`](docs/detection-coverage.md) for the catalog policy
-and known limits.
+## Health
 
-## Health check
-
-`GET /api/health` verifies the Worker and D1 binding and reports the stored
-domain count without exposing configuration values.
+`GET /api/health` verifies the Worker and D1 binding without exposing
+configuration values.

@@ -20,7 +20,10 @@ const TYPE_CODES: Record<DnsRecordType, number> = {
   HTTPS: 65,
   MX: 15,
   NAPTR: 35,
+  NSEC: 47,
+  NSEC3: 50,
   NS: 2,
+  PTR: 12,
   SOA: 6,
   SRV: 33,
   SVCB: 64,
@@ -45,11 +48,13 @@ type DnsJsonAnswer = {
 type DnsJsonResponse = {
   AD?: boolean;
   Answer?: DnsJsonAnswer[];
+  Authority?: DnsJsonAnswer[];
   Status: number;
 };
 
 export type DnsClientOptions = {
   cacheTtlSeconds?: number;
+  endpoint?: string;
   fetcher?: typeof fetch;
   maxQuestions?: number;
   timeoutMs?: number;
@@ -60,6 +65,7 @@ export class DnsClient {
   readonly warnings = new Set<string>();
   private readonly cache = new Map<string, Promise<DnsQueryResult>>();
   private readonly cacheTtlSeconds: number;
+  private readonly endpoint: string;
   private readonly fetcher: typeof fetch;
   private readonly maxQuestions: number;
   private readonly timeoutMs: number;
@@ -69,6 +75,7 @@ export class DnsClient {
   constructor(options: DnsClientOptions = {}) {
     this.cacheTtlSeconds =
       options.cacheTtlSeconds ?? DEFAULT_CACHE_TTL_SECONDS;
+    this.endpoint = options.endpoint ?? DNS_ENDPOINT;
     this.fetcher = options.fetcher ?? fetch;
     this.maxQuestions = options.maxQuestions ?? MAX_STAGE_QUESTIONS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -114,6 +121,7 @@ export class DnsClient {
       );
       return {
         authenticatedData: false,
+        authorityRecords: [],
         name,
         records: [],
         responseCode: -1,
@@ -126,7 +134,7 @@ export class DnsClient {
     name: string,
     type: DnsRecordType,
   ): Promise<DnsQueryResult> {
-    const requestUrl = new URL(DNS_ENDPOINT);
+    const requestUrl = new URL(this.endpoint);
     requestUrl.searchParams.set("name", name);
     requestUrl.searchParams.set("type", type);
     requestUrl.searchParams.set("do", "true");
@@ -242,8 +250,16 @@ function normalizeResponse(
 ): DnsQueryResult {
   return {
     authenticatedData: Boolean(payload.AD),
+    authorityRecords: normalizeRecords(payload.Authority ?? []),
     name,
-    records: (payload.Answer ?? []).flatMap((answer) => {
+    records: normalizeRecords(payload.Answer ?? []),
+    responseCode: payload.Status,
+    type,
+  };
+}
+
+function normalizeRecords(answers: DnsJsonAnswer[]): DnsRecord[] {
+  return answers.flatMap((answer) => {
       const answerType = CODE_TYPES.get(answer.type);
       if (!answerType) return [];
       return [
@@ -257,8 +273,5 @@ function normalizeResponse(
           type: answerType,
         } satisfies DnsRecord,
       ];
-    }),
-    responseCode: payload.Status,
-    type,
-  };
+    });
 }

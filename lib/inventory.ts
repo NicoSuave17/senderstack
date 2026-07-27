@@ -33,6 +33,7 @@ type ToolRow = {
   id: string;
   last_seen_at: number;
   name: string;
+  severity: string | null;
 };
 
 export type InventoryTool = {
@@ -45,6 +46,7 @@ export type InventoryTool = {
   id: string;
   lastSeenAt: string;
   name: string;
+  severity: string | null;
 };
 
 export type DomainInventoryItem = {
@@ -68,6 +70,7 @@ export type InventoryResponse = {
   summary: {
     domainCount: number;
     healthyCount: number;
+    learningCandidateCount: number;
     toolCount: number;
     warningCount: number;
   };
@@ -92,6 +95,11 @@ export async function listInventory(): Promise<InventoryResponse> {
       `,
     )
     .all<DomainRow>();
+  const learningCount = await d1
+    .prepare(
+      "SELECT COUNT(*) AS count FROM fingerprint_observations WHERE status = 'observed'",
+    )
+    .first<{ count: number }>();
 
   const domainRows = domainResult.results;
   if (domainRows.length === 0) {
@@ -100,6 +108,7 @@ export async function listInventory(): Promise<InventoryResponse> {
       summary: {
         domainCount: 0,
         healthyCount: 0,
+        learningCandidateCount: learningCount?.count ?? 0,
         toolCount: 0,
         warningCount: 0,
       },
@@ -112,7 +121,8 @@ export async function listInventory(): Promise<InventoryResponse> {
       `
         SELECT
           dt.domain_id, dt.evidence_json, dt.first_seen_at, dt.last_seen_at,
-          t.id, t.name, t.category, t.description, t.homepage, t.has_login
+          t.id, t.name, t.category, t.description, t.homepage, t.has_login,
+          t.severity
         FROM domain_tools dt
         INNER JOIN tools t ON t.id = dt.tool_id
         WHERE dt.active = 1 AND dt.domain_id IN (${placeholders})
@@ -139,6 +149,7 @@ export async function listInventory(): Promise<InventoryResponse> {
       id: tool.id,
       lastSeenAt: toIso(tool.last_seen_at) as string,
       name: tool.name,
+      severity: tool.severity,
     });
     toolsByDomain.set(tool.domain_id, current);
   }
@@ -171,6 +182,7 @@ export async function listInventory(): Promise<InventoryResponse> {
     summary: {
       domainCount: domains.length,
       healthyCount: domains.filter((domain) => domain.status === "healthy").length,
+      learningCandidateCount: learningCount?.count ?? 0,
       toolCount: uniqueTools.size,
       warningCount: domains.filter(
         (domain) =>
@@ -192,6 +204,22 @@ export async function saveReconResult(
   const now = Date.now();
   const domainId = await stableDomainId(resolution.checkedDomain);
   const checkId = crypto.randomUUID();
+  const previousCheck = await d1
+    .prepare(
+      `
+        SELECT id, result_json
+        FROM checks
+        WHERE domain_id = ?1
+        ORDER BY checked_at DESC
+        LIMIT 1
+      `,
+    )
+    .bind(domainId)
+    .first<{ id: string; result_json: string }>();
+  resolution.changes = detectChanges(
+    parseJson<ReconResult | null>(previousCheck?.result_json ?? null, null),
+    resolution,
+  );
   const resultJson = JSON.stringify(resolution);
   const successfulLookup = resolution.status !== "error";
   const statements: D1PreparedStatement[] = [
@@ -285,6 +313,19 @@ export async function saveReconResult(
         now,
       ),
     );
+    statements.push(
+      ...(await intelligenceStatements(d1, domainId, resolution, now)),
+    );
+    statements.push(
+      ...changeStatements(
+        d1,
+        domainId,
+        checkId,
+        previousCheck?.id ?? null,
+        resolution,
+        now,
+      ),
+    );
   }
 
   await d1.batch(statements);
@@ -306,14 +347,14 @@ function technologyStatements(
 ): D1PreparedStatement[] {
   const statements: D1PreparedStatement[] = [];
 
-  for (const chunk of chunks(technologies, 16)) {
-    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+  for (const chunk of chunks(technologies, 14)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?)").join(", ");
     statements.push(
       d1
         .prepare(
           `
             INSERT INTO tools (
-              id, name, category, description, homepage, has_login
+              id, name, category, description, homepage, has_login, severity
             )
             VALUES ${values}
             ON CONFLICT(id) DO UPDATE SET
@@ -321,7 +362,8 @@ function technologyStatements(
               category = excluded.category,
               description = excluded.description,
               homepage = excluded.homepage,
-              has_login = excluded.has_login
+              has_login = excluded.has_login,
+              severity = excluded.severity
           `,
         )
         .bind(
@@ -336,6 +378,7 @@ function technologyStatements(
               : technology.hasLogin
                 ? 1
                 : 0,
+            technology.severity ?? null,
           ]),
         ),
     );
@@ -371,6 +414,364 @@ function technologyStatements(
   }
 
   return statements;
+}
+
+async function intelligenceStatements(
+  d1: D1Database,
+  domainId: string,
+  resolution: ReconResult,
+  now: number,
+): Promise<D1PreparedStatement[]> {
+  const statements: D1PreparedStatement[] = [];
+  const intelligence = resolution.publicIntelligence;
+
+  for (const chunk of chunks(intelligence.subdomains, 8)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO ct_subdomains (
+              domain_id, subdomain, source, addresses_json, cname,
+              first_seen_in_ct, last_seen_in_ct, sensitive, last_checked_at
+            )
+            VALUES ${values}
+            ON CONFLICT(domain_id, subdomain) DO UPDATE SET
+              source = excluded.source,
+              addresses_json = excluded.addresses_json,
+              cname = excluded.cname,
+              first_seen_in_ct = COALESCE(
+                ct_subdomains.first_seen_in_ct,
+                excluded.first_seen_in_ct
+              ),
+              last_seen_in_ct = COALESCE(
+                excluded.last_seen_in_ct,
+                ct_subdomains.last_seen_in_ct
+              ),
+              sensitive = excluded.sensitive,
+              last_checked_at = excluded.last_checked_at
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((host) => [
+            domainId,
+            host.hostname,
+            host.source,
+            JSON.stringify(host.addresses),
+            host.cname,
+            host.firstSeen,
+            host.lastSeen,
+            host.sensitive ? 1 : 0,
+            now,
+          ]),
+        ),
+    );
+  }
+
+  for (const chunk of chunks(intelligence.asns, 10)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO domain_asns (
+              domain_id, asn, org_name, prefix, classification, source_ip,
+              first_seen_at, last_seen_at
+            )
+            VALUES ${values}
+            ON CONFLICT(domain_id, asn, prefix) DO UPDATE SET
+              org_name = excluded.org_name,
+              classification = excluded.classification,
+              source_ip = excluded.source_ip,
+              last_seen_at = excluded.last_seen_at
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((record) => [
+            domainId,
+            record.asn,
+            record.orgName,
+            record.prefix,
+            record.classification,
+            record.sourceIp,
+            now,
+            now,
+          ]),
+        ),
+    );
+  }
+
+  for (const chunk of chunks(intelligence.certificates, 9)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO domain_certificates (
+              domain_id, source, subject, issuer, expires_at, grade, sans_json,
+              first_seen_at, last_seen_at
+            )
+            VALUES ${values}
+            ON CONFLICT(domain_id, source, subject) DO UPDATE SET
+              issuer = excluded.issuer,
+              expires_at = excluded.expires_at,
+              grade = excluded.grade,
+              sans_json = excluded.sans_json,
+              last_seen_at = excluded.last_seen_at
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((certificate) => [
+            domainId,
+            certificate.source,
+            certificate.subject ?? "",
+            certificate.issuer,
+            certificate.expiresAt,
+            certificate.grade,
+            JSON.stringify(certificate.sans),
+            now,
+            now,
+          ]),
+        ),
+    );
+  }
+
+  if (intelligence.whois) {
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO domain_whois (
+              domain_id, organization, registrar, created_at, expires_at,
+              updated_at, name_servers_json, last_checked_at
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(domain_id) DO UPDATE SET
+              organization = excluded.organization,
+              registrar = excluded.registrar,
+              created_at = excluded.created_at,
+              expires_at = excluded.expires_at,
+              updated_at = excluded.updated_at,
+              name_servers_json = excluded.name_servers_json,
+              last_checked_at = excluded.last_checked_at
+          `,
+        )
+        .bind(
+          domainId,
+          intelligence.whois.organization,
+          intelligence.whois.registrar,
+          intelligence.whois.createdAt,
+          intelligence.whois.expiresAt,
+          intelligence.whois.updatedAt,
+          JSON.stringify(intelligence.whois.nameServers),
+          now,
+        ),
+    );
+  }
+
+  const fingerprintRows = await Promise.all(
+    intelligence.unknownFingerprints.map(async (fingerprint) => ({
+      ...fingerprint,
+      id: await stableDomainId(
+        `${fingerprint.fingerprintType}:${fingerprint.value}`,
+      ),
+    })),
+  );
+  for (const chunk of chunks(fingerprintRows, 12)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, 'observed', ?, ?, 1)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO fingerprint_observations (
+              id, fingerprint_type, value, sample, status, first_seen_at,
+              last_seen_at, domain_count
+            )
+            VALUES ${values}
+            ON CONFLICT(fingerprint_type, value) DO UPDATE SET
+              sample = excluded.sample,
+              last_seen_at = excluded.last_seen_at
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((fingerprint) => [
+            fingerprint.id,
+            fingerprint.fingerprintType,
+            fingerprint.value,
+            fingerprint.sample,
+            now,
+            now,
+          ]),
+        ),
+    );
+  }
+  for (const chunk of chunks(fingerprintRows, 20)) {
+    const values = chunk.map(() => "(?, ?, ?, ?)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO domain_fingerprint_observations (
+              domain_id, fingerprint_id, first_seen_at, last_seen_at
+            )
+            VALUES ${values}
+            ON CONFLICT(domain_id, fingerprint_id) DO UPDATE SET
+              last_seen_at = excluded.last_seen_at
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((fingerprint) => [
+            domainId,
+            fingerprint.id,
+            now,
+            now,
+          ]),
+        ),
+    );
+    const placeholders = chunk.map(() => "?").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            UPDATE fingerprint_observations
+            SET domain_count = (
+              SELECT COUNT(*)
+              FROM domain_fingerprint_observations dfo
+              WHERE dfo.fingerprint_id = fingerprint_observations.id
+            )
+            WHERE id IN (${placeholders})
+          `,
+        )
+        .bind(...chunk.map((fingerprint) => fingerprint.id)),
+    );
+  }
+  return statements;
+}
+
+function changeStatements(
+  d1: D1Database,
+  domainId: string,
+  checkId: string,
+  previousCheckId: string | null,
+  resolution: ReconResult,
+  now: number,
+): D1PreparedStatement[] {
+  return resolution.changes.map((change) =>
+    d1
+      .prepare(
+        `
+          INSERT INTO domain_changes (
+            id, domain_id, change_type, description, detected_at,
+            previous_check_id, current_check_id
+          )
+          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        `,
+      )
+      .bind(
+        crypto.randomUUID(),
+        domainId,
+        change.changeType,
+        change.description,
+        now,
+        previousCheckId,
+        checkId,
+      ),
+  );
+}
+
+function detectChanges(
+  previous: ReconResult | null,
+  current: ReconResult,
+): ReconResult["changes"] {
+  if (!previous || previous.schemaVersion < 4) return [];
+  const changes: ReconResult["changes"] = [];
+  const previousTechnologies = new Set(
+    previous.technologies.map((technology) => technology.id),
+  );
+  const currentTechnologies = new Set(
+    current.technologies.map((technology) => technology.id),
+  );
+  for (const technology of current.technologies) {
+    if (!previousTechnologies.has(technology.id)) {
+      changes.push({
+        changeType: "technology",
+        description: `Technology appeared: ${technology.name}.`,
+      });
+    }
+  }
+  for (const technology of previous.technologies) {
+    if (!currentTechnologies.has(technology.id)) {
+      changes.push({
+        changeType: "technology",
+        description: `Technology no longer observed: ${technology.name}.`,
+      });
+    }
+  }
+
+  const previousHosts = new Set(
+    previous.publicIntelligence.subdomains.map((host) => host.hostname),
+  );
+  const currentHosts = new Set(
+    current.publicIntelligence.subdomains.map((host) => host.hostname),
+  );
+  for (const hostname of currentHosts) {
+    if (!previousHosts.has(hostname)) {
+      changes.push({
+        changeType: "subdomain",
+        description: `Public hostname appeared: ${hostname}.`,
+      });
+    }
+  }
+  for (const hostname of previousHosts) {
+    if (!currentHosts.has(hostname)) {
+      changes.push({
+        changeType: "subdomain",
+        description: `Public hostname no longer observed: ${hostname}.`,
+      });
+    }
+  }
+
+  if (
+    previous.securityPosture.overall.grade !==
+      current.securityPosture.overall.grade ||
+    previous.securityPosture.overall.score !==
+      current.securityPosture.overall.score
+  ) {
+    changes.push({
+      changeType: "posture",
+      description:
+        `Security posture changed from ${previous.securityPosture.overall.grade} ` +
+        `(${previous.securityPosture.overall.score}) to ${current.securityPosture.overall.grade} ` +
+        `(${current.securityPosture.overall.score}).`,
+    });
+  }
+
+  for (const type of ["A", "AAAA", "MX", "NS"] as const) {
+    const before = new Set(
+      previous.records.foundation.flatMap((query) =>
+        query.records
+          .filter((record) => record.type === type)
+          .map((record) => record.data),
+      ),
+    );
+    const after = new Set(
+      current.records.foundation.flatMap((query) =>
+        query.records
+          .filter((record) => record.type === type)
+          .map((record) => record.data),
+      ),
+    );
+    if (
+      before.size !== after.size ||
+      [...before].some((value) => !after.has(value))
+    ) {
+      changes.push({
+        changeType: "dns",
+        description: `${type} records changed.`,
+      });
+    }
+  }
+  return changes.slice(0, 200);
 }
 
 function chunks<T>(values: T[], size: number): T[][] {

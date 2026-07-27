@@ -1,0 +1,2189 @@
+import {
+  CNAME_RULES,
+  IP_RULES,
+  detectionsFromRules,
+  mergeTechnologies,
+  technologyFromEvidence,
+} from "./catalog";
+import { DnsClient, mapWithConcurrency, type DnsClientOptions } from "./dns";
+import {
+  DNS_BRUTE_STAGE_IDS,
+  type AsnRecord,
+  type CertificateRecord,
+  type DetectedTechnology,
+  type DiscoveredHost,
+  type DnsQueryResult,
+  type HistoricalUrl,
+  type PackageRecord,
+  type PathProbeRecord,
+  type PublicIntelligence,
+  type PublicWebProfile,
+  type ReconStageId,
+  type ReconStageResult,
+  type Severity,
+  type TechnologyEvidence,
+  type UnknownFingerprint,
+  type VulnerabilityRecord,
+  type WhoisRecord,
+} from "./types";
+import { DNS_BRUTE_LABELS } from "./wordlist";
+import {
+  decodeBody,
+  safeFetchPublic,
+  type PublicFetchResult,
+} from "@/lib/web/safe-fetch";
+
+const CT_RESOLUTION_LIMIT = 21;
+const DNS_BRUTE_STAGE_SIZE = 23;
+const MAX_CT_HOSTS = 1_000;
+const MAX_JS_BUNDLES = 5;
+const MAX_JS_BYTES = 500_000;
+const MAX_WAYBACK_URLS = 200;
+
+const SENSITIVE_LABELS = new Set([
+  "admin",
+  "backup",
+  "ci",
+  "corp",
+  "dev",
+  "gitlab",
+  "grafana",
+  "internal",
+  "jenkins",
+  "kibana",
+  "legacy",
+  "qa",
+  "staging",
+  "test",
+  "vault",
+  "vpn",
+]);
+
+const PATHS = [
+  "/.git/config",
+  "/.git/HEAD",
+  "/.env",
+  "/.env.example",
+  "/.env.local",
+  "/server-status",
+  "/server-info",
+  "/actuator/health",
+  "/actuator/env",
+  "/actuator/mappings",
+  "/wp-admin/",
+  "/wp-login.php",
+  "/administrator/",
+  "/phpinfo.php",
+  "/backup/",
+  "/backups/",
+  "/dump.sql",
+  "/db.sql",
+  "/.well-known/security.txt",
+  "/.well-known/openid-configuration",
+  "/.well-known/apple-app-site-association",
+  "/.well-known/assetlinks.json",
+  "/api/",
+  "/api/v1/",
+  "/api/v2/",
+  "/api/docs",
+  "/api/swagger.json",
+  "/api/openapi.json",
+  "/graphql",
+  "/admin/",
+  "/manage/",
+  "/console/",
+  "/config.json",
+  "/config.yaml",
+  "/config.yml",
+  "/package.json",
+  "/composer.json",
+  "/Gemfile.lock",
+  "/crossdomain.xml",
+  "/clientaccesspolicy.xml",
+  "/humans.txt",
+  "/swagger-ui/",
+  "/openapi.json",
+  "/robots.txt",
+  "/sitemap.xml",
+  "/.well-known/change-password",
+] as const;
+
+type CtEntry = {
+  common_name?: unknown;
+  entry_timestamp?: unknown;
+  name_value?: unknown;
+  not_before?: unknown;
+};
+
+type IntelligenceOptions = DnsClientOptions & {
+  priorStageResults: Partial<Record<ReconStageId, ReconStageResult>>;
+  publicFetcher?: typeof fetch;
+  resolveAddresses?: (hostname: string) => Promise<string[]>;
+};
+
+export type IntelligenceStageOutcome = {
+  intelligence: Partial<PublicIntelligence>;
+  lookupCount: number;
+  technologies: DetectedTechnology[];
+  warnings: string[];
+};
+
+export async function runPublicIntelligenceStage(
+  domain: string,
+  stage: ReconStageId,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  if (stage === "ct") return runCtStage(domain, options);
+  if (DNS_BRUTE_STAGE_IDS.includes(stage as (typeof DNS_BRUTE_STAGE_IDS)[number])) {
+    return runDnsBruteStage(domain, stage, options);
+  }
+  if (stage === "asn") return runAsnStage(domain, options);
+  if (stage === "tls") return runTlsStage(domain, options);
+  if (stage === "web-deep") return runWebDeepStage(domain, options);
+  if (stage === "paths-1" || stage === "paths-2") {
+    return runPathsStage(domain, stage, options);
+  }
+  if (stage === "js-analysis") return runJsStage(options);
+  if (stage === "wayback") return runWaybackStage(domain, options);
+  if (stage === "packages") return runPackageStage(domain, options);
+  if (stage === "whois") return runWhoisStage(domain, options);
+  if (stage === "cve") return runCveStage(options);
+  if (stage === "learning") return runLearningStage(options);
+  throw new Error(`No public intelligence runner exists for ${stage}.`);
+}
+
+async function runCtStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const queryUrl = `https://crt.sh/?q=%25.${encodeURIComponent(domain)}&output=json`;
+  try {
+    // crt.sh has no formal SLA and commonly returns 502/504. One retry is
+    // enough to avoid multiplying load on the community service.
+    const payload = await fetchJsonWithRetry<CtEntry[]>(queryUrl, context, 1);
+    const timeline = new Map<string, { first: string | null; last: string | null }>();
+    for (const entry of Array.isArray(payload) ? payload : []) {
+      const timestamp = stringValue(entry.entry_timestamp) ?? stringValue(entry.not_before);
+      const names = [
+        stringValue(entry.common_name),
+        stringValue(entry.name_value),
+      ].flatMap((value) => value?.split(/\s+/) ?? []);
+      for (const rawName of names) {
+        const hostname = normalizeDiscoveredHostname(rawName, domain);
+        if (!hostname || hostname === domain) continue;
+        const current = timeline.get(hostname) ?? { first: null, last: null };
+        if (timestamp && (!current.first || timestamp < current.first)) current.first = timestamp;
+        if (timestamp && (!current.last || timestamp > current.last)) current.last = timestamp;
+        timeline.set(hostname, current);
+      }
+    }
+
+    const allHosts = [...timeline.keys()].sort((left, right) => {
+      const sensitiveDelta = Number(isSensitiveHostname(right)) - Number(isSensitiveHostname(left));
+      return sensitiveDelta || left.localeCompare(right);
+    });
+    if (allHosts.length > MAX_CT_HOSTS) {
+      context.warnings.add(
+        `Certificate Transparency returned ${allHosts.length} hosts; the stored stage snapshot was capped at ${MAX_CT_HOSTS}.`,
+      );
+    }
+    const storedHosts = allHosts.slice(0, MAX_CT_HOSTS);
+    const resolved = await mapWithConcurrency(
+      storedHosts.slice(0, CT_RESOLUTION_LIMIT),
+      6,
+      (hostname) => resolveHost(hostname, context.client),
+    );
+    const resolvedByHost = new Map(resolved.map((item) => [item.hostname, item]));
+    const hosts = storedHosts.map((hostname) => {
+      const answer = resolvedByHost.get(hostname);
+      const time = timeline.get(hostname);
+      return {
+        addresses: answer?.addresses ?? [],
+        cname: answer?.cname ?? null,
+        firstSeen: time?.first ?? null,
+        hostname,
+        lastSeen: time?.last ?? null,
+        sensitive: isSensitiveHostname(hostname),
+        source: "ct",
+      } satisfies DiscoveredHost;
+    });
+    const technologies = mergeTechnologies(
+      fingerprintHosts(resolved, "ct"),
+      hosts
+        .filter((host) => host.sensitive)
+        .map((host) =>
+          hostFinding(
+            host,
+            "ct",
+            "Certificate Transparency published a certificate name that resembles a non-production, administrative, or internal service.",
+          ),
+        ),
+    );
+    return outcome(context, { subdomains: hosts }, technologies);
+  } catch (error) {
+    context.warnings.add(`Certificate Transparency: ${errorMessage(error)}`);
+    return outcome(context, { subdomains: [] }, []);
+  }
+}
+
+async function runDnsBruteStage(
+  domain: string,
+  stage: ReconStageId,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const stageIndex = DNS_BRUTE_STAGE_IDS.indexOf(
+    stage as (typeof DNS_BRUTE_STAGE_IDS)[number],
+  );
+  const labels = DNS_BRUTE_LABELS.slice(
+    stageIndex * DNS_BRUTE_STAGE_SIZE,
+    (stageIndex + 1) * DNS_BRUTE_STAGE_SIZE,
+  );
+  const hosts = await mapWithConcurrency(labels, 6, async (label) => {
+    return resolveHost(`${label}.${domain}`, context.client);
+  });
+  const wildcardQueries =
+    options.priorStageResults.foundation?.serviceRecords ?? [];
+  const wildcardMatches = hosts.filter((host) =>
+    matchesWildcardBaseline(host.queries, wildcardQueries),
+  );
+  const verifiedHosts = hosts.filter(
+    (host) => !matchesWildcardBaseline(host.queries, wildcardQueries),
+  );
+  if (wildcardMatches.length > 0) {
+    context.warnings.add(
+      `Suppressed ${wildcardMatches.length} DNS names that only matched the domain's wildcard DNS baseline.`,
+    );
+  }
+  const discovered = verifiedHosts
+    .filter((host) => host.addresses.length > 0 || host.cname)
+    .map(
+      (host) =>
+        ({
+          addresses: host.addresses,
+          cname: host.cname,
+          firstSeen: null,
+          hostname: host.hostname,
+          lastSeen: null,
+          sensitive: isSensitiveHostname(host.hostname),
+          source: "dns-brute",
+        }) satisfies DiscoveredHost,
+    );
+  const technologies = mergeTechnologies(
+    fingerprintHosts(verifiedHosts, "dns-brute"),
+    discovered
+      .filter((host) => host.sensitive)
+      .map((host) =>
+        hostFinding(
+          host,
+          "dns-brute",
+          "A live public DNS name matches a sensitive infrastructure naming convention.",
+        ),
+      ),
+  );
+  return outcome(context, { subdomains: discovered }, technologies);
+}
+
+function matchesWildcardBaseline(
+  hostQueries: DnsQueryResult[],
+  wildcardQueries: DnsQueryResult[],
+): boolean {
+  const wildcardAnswers = new Set(
+    wildcardQueries.flatMap((query) =>
+      query.records
+        .filter(isHostAddressRecord)
+        .map((record) => `${record.type}:${record.data.toLowerCase()}`),
+    ),
+  );
+  if (wildcardAnswers.size === 0) return false;
+
+  const hostAnswers = hostQueries.flatMap((query) =>
+    query.records
+      .filter(isHostAddressRecord)
+      .map((record) => `${record.type}:${record.data.toLowerCase()}`),
+  );
+  return (
+    hostAnswers.length > 0 &&
+    hostAnswers.every((answer) => wildcardAnswers.has(answer))
+  );
+}
+
+function isHostAddressRecord(record: {
+  type: string;
+}): boolean {
+  return (
+    record.type === "A" ||
+    record.type === "AAAA" ||
+    record.type === "CNAME"
+  );
+}
+
+async function runAsnStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const ips = uniqueFoundationIps(options.priorStageResults).slice(0, 8);
+  const records: AsnRecord[] = [];
+  const technologies: DetectedTechnology[] = [];
+
+  for (const ip of ips) {
+    try {
+      // RIPE Stat is a public, rate-limited community API. Results are fetched
+      // sequentially and bounded to eight source addresses per scan.
+      const networkInfo = await fetchJsonWithRetry<unknown>(
+        `https://stat.ripe.net/data/network-info/data.json?resource=${encodeURIComponent(ip)}`,
+        context,
+        1,
+      );
+      const networkData = objectValue(objectValue(networkInfo)?.data);
+      const asns = stringArray(networkData?.asns);
+      const prefix = stringValue(networkData?.prefix) ?? ip;
+      const rdap = await fetchJsonWithRetry<unknown>(
+        `https://rdap.org/ip/${encodeURIComponent(ip)}`,
+        context,
+        1,
+      );
+      const rdapObject = objectValue(rdap);
+      const orgName =
+        stringValue(rdapObject?.name) ??
+        stringValue(rdapObject?.handle) ??
+        "Unknown network";
+      for (const asn of asns.length > 0 ? asns : ["unknown"]) {
+        const record: AsnRecord = {
+          asn: asn.toUpperCase().startsWith("AS") ? asn.toUpperCase() : `AS${asn}`,
+          classification: classifyNetwork(orgName),
+          orgName,
+          prefix,
+          sourceIp: ip,
+        };
+        records.push(record);
+        technologies.push(
+          technologyFromEvidence(
+            {
+              category: "Cloud & infrastructure",
+              description: `${record.orgName} announces the network containing a public address used by ${domain}.`,
+              hasLogin: null,
+              homepage: null,
+              id: `asn-${slug(record.asn)}`,
+              name: `${record.asn} · ${record.orgName}`,
+            },
+            evidence({
+              confidence: record.classification === "unknown" ? "indicative" : "strong",
+              match: record.asn,
+              meaning: `Public routing data maps ${ip} to ${record.prefix} and ${record.orgName}. Shared hosting/CDN networks are not proof of ownership.`,
+              query: `RIPE Stat network-info + RDAP for ${ip}`,
+              recordType: "RDAP",
+              signal: "asn",
+              value: `${record.asn} | ${record.prefix} | ${record.orgName}`,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      context.warnings.add(`ASN mapping for ${ip}: ${errorMessage(error)}`);
+    }
+  }
+
+  return outcome(context, { asns: dedupeAsns(records) }, technologies);
+}
+
+async function runTlsStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const technologies: DetectedTechnology[] = [];
+  const certificates: CertificateRecord[] = [];
+
+  try {
+    const head = await fetchResource(`https://${domain}/`, context, {
+      maxBytes: 0,
+      method: "HEAD",
+    });
+    const hsts = head.headers.get("strict-transport-security");
+    if (!hsts) {
+      technologies.push(
+        securityFinding(
+          "missing-hsts",
+          "Missing HSTS",
+          "The public HTTPS response does not advertise Strict-Transport-Security.",
+          "medium",
+          evidence({
+            confidence: "confirmed",
+            match: "header absent",
+            meaning: "Browsers are not instructed to enforce HTTPS for future visits.",
+            query: `HEAD https://${domain}/`,
+            recordType: "HTTP",
+            signal: "tls-config",
+            value: "strict-transport-security: absent",
+          }),
+        ),
+      );
+    }
+    certificates.push({
+      expiresAt: null,
+      grade: null,
+      issuer: null,
+      sans: [],
+      source: "https",
+      subject: domain,
+    });
+  } catch (error) {
+    context.warnings.add(`TLS reachability: ${errorMessage(error)}`);
+  }
+
+  try {
+    const preload = await fetchJsonWithRetry<unknown>(
+      `https://hstspreload.org/api/v2/status?domain=${encodeURIComponent(domain)}`,
+      context,
+      1,
+    );
+    const status = stringValue(objectValue(preload)?.status);
+    if (status === "preloaded") {
+      technologies.push(
+        securityFinding(
+          "hsts-preloaded",
+          "HSTS preload",
+          "The domain appears in the public HSTS preload service.",
+          "informational",
+          evidence({
+            confidence: "confirmed",
+            match: "preloaded",
+            meaning: "Supporting browsers know to use HTTPS before the first connection.",
+            query: `https://hstspreload.org/api/v2/status?domain=${domain}`,
+            recordType: "API",
+            signal: "tls-config",
+            value: status,
+          }),
+        ),
+      );
+    }
+  } catch (error) {
+    context.warnings.add(`HSTS preload status: ${errorMessage(error)}`);
+  }
+
+  try {
+    // fromCache=on prevents SenderStack from initiating a new SSL Labs scan.
+    const sslLabs = await fetchJsonWithRetry<unknown>(
+      `https://api.ssllabs.com/api/v3/analyze?host=${encodeURIComponent(domain)}&fromCache=on&maxAge=24&all=done`,
+      context,
+      0,
+    );
+    const parsed = parseSslLabsCertificate(sslLabs);
+    if (parsed) certificates.push(parsed);
+  } catch (error) {
+    context.warnings.add(
+      `SSL Labs cached certificate data was unavailable: ${errorMessage(error)}`,
+    );
+  }
+
+  return outcome(context, { certificates }, technologies);
+}
+
+async function runWebDeepStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const web = emptyWebProfile();
+  const technologies: DetectedTechnology[] = [];
+
+  try {
+    const homepage = await fetchResource(`https://${domain}/`, context, {
+      headers: { accept: "text/html,application/xhtml+xml" },
+      maxBytes: 1_500_000,
+    });
+    const html = decodeBody(homepage.body);
+    web.headers = securityHeaders(homepage.headers);
+    web.scriptSources = extractAttributeUrls(html, "script", "src", homepage.finalUrl, 100);
+    web.apiEndpoints = extractApiEndpoints(html);
+    web.analyticsIds = extractAnalyticsIds(html);
+    web.hreflangs = extractHreflangs(html);
+    web.metadata = extractMetadata(html);
+    web.cookieNames = extractCookieNames(homepage.headers);
+    technologies.push(...analyzeSecurityHeaders(domain, homepage.headers));
+    technologies.push(...analyzeCookies(domain, homepage.headers));
+    technologies.push(...analyzePassiveWaf(domain, homepage.headers));
+    technologies.push(...analyzeMetadata(domain, html));
+  } catch (error) {
+    context.warnings.add(`Web deep analysis: ${errorMessage(error)}`);
+  }
+
+  try {
+    const robots = await fetchResource(`https://${domain}/robots.txt`, context, {
+      headers: { accept: "text/plain" },
+      maxBytes: 250_000,
+    });
+    if (robots.statusCode === 200) {
+      const text = decodeBody(robots.body);
+      web.robotsPaths = [
+        ...text.matchAll(/^\s*(?:allow|disallow)\s*:\s*(\S+)/gim),
+      ]
+        .map((match) => match[1])
+        .filter(Boolean)
+        .slice(0, 250);
+      for (const path of web.robotsPaths.filter(isSensitivePath).slice(0, 20)) {
+        technologies.push(
+          securityFinding(
+            `robots-${slug(path)}`,
+            `Sensitive robots.txt path`,
+            "robots.txt advertises a path whose name suggests administration, backups, internal services, or non-production infrastructure.",
+            "low",
+            evidence({
+              confidence: "indicative",
+              match: path,
+              meaning: "A robots exclusion is public metadata, not proof the path is reachable or vulnerable.",
+              query: `GET https://${domain}/robots.txt`,
+              recordType: "FILE",
+              signal: "robots",
+              value: path,
+            }),
+          ),
+        );
+      }
+    }
+  } catch (error) {
+    context.warnings.add(`robots.txt: ${errorMessage(error)}`);
+  }
+
+  try {
+    const sitemap = await fetchResource(`https://${domain}/sitemap.xml`, context, {
+      headers: { accept: "application/xml,text/xml" },
+      maxBytes: 1_000_000,
+    });
+    if (sitemap.statusCode === 200) {
+      web.sitemapUrls = [...decodeBody(sitemap.body).matchAll(/<loc>\s*([^<]+)\s*<\/loc>/gi)]
+        .map((match) => decodeXml(match[1]))
+        .filter((url) => url.startsWith("https://"))
+        .slice(0, 500);
+    }
+  } catch (error) {
+    context.warnings.add(`sitemap.xml: ${errorMessage(error)}`);
+  }
+
+  try {
+    const favicon = await fetchResource(`https://${domain}/favicon.ico`, context, {
+      headers: { accept: "image/*" },
+      maxBytes: 200_000,
+    });
+    if (favicon.statusCode === 200 && favicon.body.byteLength > 0) {
+      web.faviconHash = shodanFaviconHash(favicon.body);
+      technologies.push(
+        technologyFromEvidence(
+          {
+            category: "Cloud & infrastructure",
+            description: "A Shodan-compatible favicon fingerprint was calculated locally.",
+            hasLogin: null,
+            homepage: null,
+            id: `favicon-${web.faviconHash}`,
+            name: `Favicon fingerprint ${web.faviconHash}`,
+          },
+          evidence({
+            confidence: "confirmed",
+            match: String(web.faviconHash),
+            meaning: "The hash can correlate matching assets inside SenderStack's own accumulated dataset; no paid reverse-search service is used.",
+            query: `GET https://${domain}/favicon.ico`,
+            recordType: "FILE",
+            signal: "favicon-hash",
+            value: String(web.faviconHash),
+          }),
+        ),
+      );
+    }
+  } catch (error) {
+    context.warnings.add(`favicon: ${errorMessage(error)}`);
+  }
+
+  return outcome(context, { web }, technologies);
+}
+
+async function runPathsStage(
+  domain: string,
+  stage: "paths-1" | "paths-2",
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const half = Math.ceil(PATHS.length / 2);
+  const paths = stage === "paths-1" ? PATHS.slice(0, half) : PATHS.slice(half);
+  const baselinePath = `/senderstack-not-found-${stableToken(domain)}`;
+  let baseline: PublicFetchResult | null = null;
+  try {
+    baseline = await fetchResource(`https://${domain}${baselinePath}`, context, {
+      maxBytes: 0,
+      method: "HEAD",
+    });
+  } catch (error) {
+    context.warnings.add(`Error-page baseline: ${errorMessage(error)}`);
+  }
+
+  const probes = await mapWithConcurrency(paths, 6, async (path) => {
+    try {
+      const result = await fetchResource(`https://${domain}${path}`, context, {
+        maxBytes: 0,
+        method: "HEAD",
+      });
+      if (
+        ![200, 401, 403].includes(result.statusCode) ||
+        sameHeadSignature(result, baseline)
+      ) {
+        return null;
+      }
+      return {
+        contentType: result.headers.get("content-type"),
+        path,
+        statusCode: result.statusCode,
+      } satisfies PathProbeRecord;
+    } catch (error) {
+      context.warnings.add(`${path}: ${errorMessage(error)}`);
+      return null;
+    }
+  });
+  const records = probes.filter(
+    (probe): probe is NonNullable<(typeof probes)[number]> => probe !== null,
+  );
+  const technologies = records.map((record) => pathFinding(domain, record));
+  const web = combinedWeb(options.priorStageResults);
+  return outcome(
+    context,
+    { web: { ...web, paths: [...web.paths, ...records] } },
+    technologies,
+  );
+}
+
+async function runJsStage(
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const web = combinedWeb(options.priorStageResults);
+  const technologies: DetectedTechnology[] = [];
+  const apiEndpoints = new Set(web.apiEndpoints);
+  const analyticsIds = new Set(web.analyticsIds);
+
+  for (const scriptUrl of web.scriptSources.slice(0, MAX_JS_BUNDLES)) {
+    try {
+      const script = await fetchResource(scriptUrl, context, {
+        headers: { accept: "application/javascript,text/javascript,*/*;q=0.1" },
+        maxBytes: MAX_JS_BYTES,
+      });
+      const body = decodeBody(script.body);
+      for (const endpoint of extractApiEndpoints(body)) apiEndpoints.add(endpoint);
+      for (const id of extractAnalyticsIds(body)) analyticsIds.add(id);
+      technologies.push(...analyzeJsBody(scriptUrl, body));
+
+      const sourceMap = body.match(/[#@]\s*sourceMappingURL=([^\s*]+)/i)?.[1];
+      if (sourceMap) {
+        const mapUrl = new URL(sourceMap, script.finalUrl).toString();
+        try {
+          const map = await fetchResource(mapUrl, context, {
+            headers: { accept: "application/json,*/*;q=0.1" },
+            maxBytes: MAX_JS_BYTES,
+          });
+          if (map.statusCode === 200 && map.body.byteLength > 0) {
+            technologies.push(
+              securityFinding(
+                `source-map-${slug(new URL(mapUrl).pathname)}`,
+                "Public JavaScript source map",
+                "A deployed JavaScript bundle references a publicly downloadable source map.",
+                "high",
+                evidence({
+                  confidence: "confirmed",
+                  match: sourceMap,
+                  meaning: "Source maps can reveal original source paths, internal service names, and implementation details.",
+                  query: `GET ${mapUrl}`,
+                  recordType: "FILE",
+                  signal: "source-map",
+                  value: mapUrl,
+                }),
+              ),
+            );
+          }
+        } catch (error) {
+          context.warnings.add(`Source map ${mapUrl}: ${errorMessage(error)}`);
+        }
+      }
+    } catch (error) {
+      context.warnings.add(`JavaScript ${scriptUrl}: ${errorMessage(error)}`);
+    }
+  }
+
+  return outcome(
+    context,
+    {
+      web: {
+        ...web,
+        analyticsIds: [...analyticsIds].slice(0, 100),
+        apiEndpoints: [...apiEndpoints].slice(0, 250),
+      },
+    },
+    technologies,
+  );
+}
+
+async function runWaybackStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const url =
+    `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(domain)}%2F*&output=json` +
+    `&fl=original,timestamp,statuscode&filter=statuscode:200&collapse=urlkey&limit=${MAX_WAYBACK_URLS}`;
+  try {
+    // CDX is a free public service. One bounded query is made per scan.
+    const payload = await fetchJsonWithRetry<unknown>(url, context, 1);
+    const rows = Array.isArray(payload) ? payload.slice(1) : [];
+    const grouped = new Map<string, HistoricalUrl>();
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      const original = stringValue(row[0]);
+      const timestamp = waybackTimestamp(stringValue(row[1]));
+      const statusCode = numberValue(row[2]);
+      if (!original || !isUrlForDomain(original, domain)) continue;
+      const current = grouped.get(original);
+      grouped.set(original, {
+        firstSeen:
+          !current?.firstSeen || (timestamp && timestamp < current.firstSeen)
+            ? timestamp
+            : current.firstSeen,
+        lastSeen:
+          !current?.lastSeen || (timestamp && timestamp > current.lastSeen)
+            ? timestamp
+            : current.lastSeen,
+        statusCode,
+        url: original,
+      });
+    }
+    const historicalUrls = [...grouped.values()];
+    const technologies = historicalUrls
+      .filter((item) => isSensitivePath(new URL(item.url).pathname))
+      .slice(0, 20)
+      .map((item) =>
+        securityFinding(
+          `historical-${slug(new URL(item.url).pathname)}`,
+          "Sensitive historical URL",
+          "The public web archive contains a URL whose path resembles administration, backups, internal services, or configuration.",
+          "informational",
+          evidence({
+            confidence: "indicative",
+            match: new URL(item.url).pathname,
+            meaning: "Archive history proves the URL was observed, not that it remains live or exposed.",
+            query: url,
+            recordType: "API",
+            signal: "wayback",
+            value: item.url,
+          }),
+        ),
+      );
+    return outcome(context, { historicalUrls }, technologies);
+  } catch (error) {
+    context.warnings.add(`Wayback Machine: ${errorMessage(error)}`);
+    return outcome(context, { historicalUrls: [] }, []);
+  }
+}
+
+async function runPackageStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const namespace = domain.split(".")[0];
+  if (namespace.length < 4) {
+    context.warnings.add("Package discovery skipped because the domain label is too short for an evidence-safe exact match.");
+    return outcome(context, { packages: [] }, []);
+  }
+  const candidates = [
+    {
+      ecosystem: "npm",
+      url: `https://registry.npmjs.org/${encodeURIComponent(namespace)}`,
+    },
+    {
+      ecosystem: "pypi",
+      url: `https://pypi.org/pypi/${encodeURIComponent(namespace)}/json`,
+    },
+    {
+      ecosystem: "rubygems",
+      url: `https://rubygems.org/api/v1/gems/${encodeURIComponent(namespace)}.json`,
+    },
+    {
+      ecosystem: "docker",
+      url: `https://hub.docker.com/v2/repositories/${encodeURIComponent(namespace)}/`,
+    },
+    {
+      ecosystem: "maven",
+      url: `https://search.maven.org/solrsearch/select?q=g:%22${encodeURIComponent(domain)}%22&rows=20&wt=json`,
+    },
+  ] as const;
+  const packages: PackageRecord[] = [];
+  const technologies: DetectedTechnology[] = [];
+
+  for (const candidate of candidates) {
+    try {
+      const result = await fetchResource(candidate.url, context, {
+        headers: { accept: "application/json" },
+        maxBytes: 500_000,
+      });
+      if (result.statusCode !== 200) continue;
+      const body = decodeBody(result.body);
+      const matchedNames = packageNamesLinkedToDomain(
+        candidate.ecosystem,
+        body,
+        domain,
+        namespace,
+      );
+      for (const packageName of matchedNames.slice(0, 20)) {
+        packages.push({
+          ecosystem: candidate.ecosystem,
+          name: packageName,
+          sourceUrl: candidate.url,
+        });
+        technologies.push(
+          technologyFromEvidence(
+            {
+              category: "Cloud & infrastructure",
+              description: `A public ${candidate.ecosystem} registry record links package metadata to the scanned domain.`,
+              hasLogin: null,
+              homepage: null,
+              id: `${candidate.ecosystem}-package-${slug(packageName)}`,
+              name: `${candidate.ecosystem} package · ${packageName}`,
+            },
+            evidence({
+              confidence: "strong",
+              match: domain,
+              meaning: "A parsed package record contains the exact scanned domain in an ownership-related field; echoed search parameters and name similarity are ignored.",
+              query: candidate.url,
+              recordType: "API",
+              signal: "package-registry",
+              value: packageName,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      context.warnings.add(`${candidate.ecosystem} registry: ${errorMessage(error)}`);
+    }
+  }
+  return outcome(context, { packages }, technologies);
+}
+
+async function runWhoisStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const query = `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+  try {
+    const payload = objectValue(
+      await fetchJsonWithRetry<unknown>(query, context, 1),
+    );
+    const events = arrayValue(payload?.events).map(objectValue).filter(Boolean);
+    const whois: WhoisRecord = {
+      createdAt: eventDate(events, "registration"),
+      expiresAt: eventDate(events, "expiration"),
+      nameServers: arrayValue(payload?.nameservers)
+        .map(objectValue)
+        .map((item) => stringValue(item?.ldhName))
+        .filter((item): item is string => Boolean(item)),
+      organization: rdapOrganization(payload),
+      registrar: rdapRegistrar(payload),
+      updatedAt: eventDate(events, "last changed"),
+    };
+    const technologies: DetectedTechnology[] = [];
+    if (whois.expiresAt) {
+      const remaining = new Date(whois.expiresAt).getTime() - Date.now();
+      if (remaining < 0) {
+        technologies.push(
+          securityFinding(
+            "expired-domain-registration",
+            "Expired domain registration",
+            "Public RDAP data reports a registration expiration date in the past.",
+            "critical",
+            evidence({
+              confidence: "confirmed",
+              match: whois.expiresAt,
+              meaning: "An expired registration can interrupt DNS and create takeover risk.",
+              query,
+              recordType: "RDAP",
+              signal: "whois",
+              value: whois.expiresAt,
+            }),
+          ),
+        );
+      } else if (remaining < 30 * 24 * 60 * 60 * 1_000) {
+        technologies.push(
+          securityFinding(
+            "domain-registration-expiring",
+            "Domain registration expiring soon",
+            "Public RDAP data reports an expiration date within 30 days.",
+            "medium",
+            evidence({
+              confidence: "confirmed",
+              match: whois.expiresAt,
+              meaning: "Renewal should be verified to avoid service interruption.",
+              query,
+              recordType: "RDAP",
+              signal: "whois",
+              value: whois.expiresAt,
+            }),
+          ),
+        );
+      }
+    }
+    return outcome(context, { whois }, technologies);
+  } catch (error) {
+    context.warnings.add(`RDAP domain registration: ${errorMessage(error)}`);
+    return outcome(context, { whois: null }, []);
+  }
+}
+
+async function runCveStage(
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const versioned = versionedTechnologies(options.priorStageResults).slice(0, 2);
+  const vulnerabilities: VulnerabilityRecord[] = [];
+  const technologies: DetectedTechnology[] = [];
+  if (versioned.length === 0) {
+    context.warnings.add("CVE correlation skipped because no evidence-backed software version was observed.");
+    return outcome(context, { vulnerabilities }, technologies);
+  }
+
+  for (const item of versioned) {
+    try {
+      // NVD's unauthenticated public limit is intentionally treated as
+      // five requests per rolling 30 seconds; SenderStack caps this at two.
+      const query =
+        `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=` +
+        encodeURIComponent(`${item.name} ${item.version}`) +
+        "&resultsPerPage=5";
+      const payload = objectValue(
+        await fetchJsonWithRetry<unknown>(query, context, 1),
+      );
+      for (const entry of arrayValue(payload?.vulnerabilities).slice(0, 5)) {
+        const cve = objectValue(objectValue(entry)?.cve);
+        const cveId = stringValue(cve?.id);
+        if (!cveId) continue;
+        const description = cveDescription(cve);
+        const cvssScore = cveScore(cve);
+        const record: VulnerabilityRecord = {
+          cveId,
+          cvssScore,
+          description,
+          matchedTechnology: `${item.name} ${item.version}`,
+        };
+        vulnerabilities.push(record);
+        technologies.push(
+          securityFinding(
+            `cve-${slug(cveId)}`,
+            cveId,
+            description || `NVD returned ${cveId} for the observed software version.`,
+            severityFromCvss(cvssScore),
+            evidence({
+              confidence: "indicative",
+              match: `${item.name} ${item.version}`,
+              meaning: "Keyword correlation is a lead for validation, not proof the deployed component is vulnerable or reachable.",
+              query,
+              recordType: "API",
+              signal: "cve",
+              value: `${cveId}${cvssScore === null ? "" : ` · CVSS ${cvssScore}`}`,
+            }),
+          ),
+        );
+      }
+    } catch (error) {
+      context.warnings.add(`NVD correlation for ${item.name}: ${errorMessage(error)}`);
+    }
+  }
+  return outcome(context, { vulnerabilities }, technologies);
+}
+
+function runLearningStage(
+  options: IntelligenceOptions,
+): IntelligenceStageOutcome {
+  const knownTechnologies = Object.values(options.priorStageResults).flatMap(
+    (stage) => stage?.technologies ?? [],
+  );
+  const knownEvidence = knownTechnologies.flatMap((technology) => technology.evidence);
+  const unknown = new Map<string, UnknownFingerprint>();
+  const dnsQueries = Object.values(options.priorStageResults).flatMap((stage) => [
+    ...(stage?.foundation ?? []),
+    ...(stage?.mailRecords ?? []),
+    ...(stage?.serviceRecords ?? []),
+  ]);
+
+  for (const query of dnsQueries) {
+    for (const record of query.records) {
+      const type =
+        record.type === "CNAME"
+          ? "cname-suffix"
+          : record.type === "MX"
+            ? "mx-suffix"
+            : record.type === "NS"
+              ? "ns-suffix"
+              : record.type === "TXT"
+                ? "txt-prefix"
+                : null;
+      if (!type) continue;
+      if (
+        knownEvidence.some(
+          (item) => item.query === query.name && item.value === record.data,
+        )
+      ) {
+        continue;
+      }
+      const value =
+        type === "txt-prefix"
+          ? record.data.split(/[=:\s]/, 1)[0].slice(0, 80)
+          : hostnameSuffix(record.data);
+      addUnknown(unknown, {
+        fingerprintType: type,
+        sample: record.data.slice(0, 240),
+        value,
+      });
+    }
+  }
+
+  const web = combinedWeb(options.priorStageResults);
+  for (const script of web.scriptSources) {
+    let hostname: string;
+    try {
+      hostname = new URL(script).hostname;
+    } catch {
+      continue;
+    }
+    if (
+      knownEvidence.some(
+        (item) => item.signal === "script-src" && item.value.includes(hostname),
+      )
+    ) {
+      continue;
+    }
+    addUnknown(unknown, {
+      fingerprintType: "script-host",
+      sample: script.slice(0, 240),
+      value: hostnameSuffix(hostname),
+    });
+  }
+  for (const cookie of web.cookieNames) {
+    if (knownEvidence.some((item) => item.signal === "cookie" && item.match === cookie)) {
+      continue;
+    }
+    addUnknown(unknown, {
+      fingerprintType: "cookie-name",
+      sample: cookie,
+      value: cookie.toLowerCase(),
+    });
+  }
+
+  return {
+    intelligence: { unknownFingerprints: [...unknown.values()].slice(0, 500) },
+    lookupCount: 0,
+    technologies: [],
+    warnings: [],
+  };
+}
+
+type StageContext = {
+  client: DnsClient;
+  fetcher: typeof fetch;
+  resolveAddresses: (hostname: string) => Promise<string[]>;
+  warnings: Set<string>;
+};
+
+function stageContext(options: IntelligenceOptions): StageContext {
+  const client = new DnsClient(options);
+  const resolveAddresses =
+    options.resolveAddresses ??
+    (async (hostname: string) => {
+      const host = await resolveHost(hostname, client);
+      return host.addresses;
+    });
+  return {
+    client,
+    fetcher: options.publicFetcher ?? fetch,
+    resolveAddresses,
+    warnings: new Set<string>(),
+  };
+}
+
+async function fetchResource(
+  url: string,
+  context: StageContext,
+  options: {
+    headers?: HeadersInit;
+    maxBytes?: number;
+    method?: "GET" | "HEAD";
+  } = {},
+): Promise<PublicFetchResult> {
+  return safeFetchPublic(url, {
+    fetcher: context.fetcher,
+    headers: options.headers,
+    maxBytes: options.maxBytes,
+    method: options.method,
+    resolveAddresses: context.resolveAddresses,
+  });
+}
+
+async function fetchJsonWithRetry<T>(
+  url: string,
+  context: StageContext,
+  retries: 0 | 1 | 2,
+): Promise<T> {
+  let lastError: unknown = new Error("Public API request failed.");
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    try {
+      const response = await fetchResource(url, context, {
+        headers: { accept: "application/json" },
+        maxBytes: 2_000_000,
+      });
+      if (response.statusCode === 429 || response.statusCode >= 500) {
+        throw new Error(`Public source returned HTTP ${response.statusCode}.`);
+      }
+      if (response.statusCode < 200 || response.statusCode >= 300) {
+        throw new Error(`Public source returned HTTP ${response.statusCode}.`);
+      }
+      return JSON.parse(decodeBody(response.body)) as T;
+    } catch (error) {
+      lastError = error;
+      if (attempt < retries) await delay(150 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
+async function resolveHost(
+  hostname: string,
+  client: DnsClient,
+): Promise<{
+  addresses: string[];
+  cname: string | null;
+  hostname: string;
+  queries: DnsQueryResult[];
+}> {
+  const [a, aaaa] = await Promise.all([
+    client.queryOptional(hostname, "A"),
+    client.queryOptional(hostname, "AAAA"),
+  ]);
+  const records = [...a.records, ...aaaa.records];
+  return {
+    addresses: [
+      ...new Set(
+        records
+          .filter((record) => record.type === "A" || record.type === "AAAA")
+          .map((record) => record.data),
+      ),
+    ],
+    cname:
+      records.find((record) => record.type === "CNAME")?.data ?? null,
+    hostname,
+    queries: [a, aaaa],
+  };
+}
+
+function fingerprintHosts(
+  hosts: Array<{
+    addresses: string[];
+    cname: string | null;
+    hostname: string;
+  }>,
+  signal: "ct" | "dns-brute",
+): DetectedTechnology[] {
+  const cnames = hosts.flatMap((host) =>
+    host.cname ? [{ query: host.hostname, value: host.cname }] : [],
+  );
+  const ips = hosts.flatMap((host) =>
+    host.addresses.map((value) => ({ query: host.hostname, value })),
+  );
+  return mergeTechnologies(
+    detectionsFromRules(cnames, CNAME_RULES, {
+      confidence: "confirmed",
+      meaning: "A discovered public hostname aliases to this provider.",
+      recordType: "CNAME",
+      signal,
+      valueKind: "hostname",
+    }),
+    detectionsFromRules(ips, IP_RULES, {
+      confidence: "strong",
+      meaning: "A discovered public hostname resolves within a published provider range.",
+      recordType: ips.some((item) => item.value.includes(":")) ? "AAAA" : "A",
+      signal,
+      valueKind: "cidr",
+    }),
+  );
+}
+
+function hostFinding(
+  host: DiscoveredHost,
+  signal: "ct" | "dns-brute",
+  meaning: string,
+): DetectedTechnology {
+  return securityFinding(
+    `sensitive-host-${slug(host.hostname)}`,
+    `Sensitive hostname · ${host.hostname}`,
+    meaning,
+    /(?:^|\.)(?:internal|corp|vault)(?:\.|$)/i.test(host.hostname) ? "high" : "medium",
+    evidence({
+      confidence: host.addresses.length > 0 || host.cname ? "strong" : "indicative",
+      match: host.hostname.split(".")[0],
+      meaning,
+      query: signal === "ct" ? "crt.sh certificate names" : `A + AAAA ${host.hostname}`,
+      recordType: signal === "ct" ? "API" : "A",
+      signal,
+      value: host.hostname,
+    }),
+  );
+}
+
+function analyzeSecurityHeaders(
+  domain: string,
+  headers: Headers,
+): DetectedTechnology[] {
+  const findings: DetectedTechnology[] = [];
+  const required: Array<{
+    header: string;
+    id: string;
+    name: string;
+    severity: Severity;
+  }> = [
+    { header: "strict-transport-security", id: "missing-hsts", name: "Missing HSTS", severity: "medium" },
+    { header: "content-security-policy", id: "missing-csp", name: "Missing Content Security Policy", severity: "medium" },
+    { header: "x-content-type-options", id: "missing-nosniff", name: "Missing X-Content-Type-Options", severity: "low" },
+    { header: "x-frame-options", id: "missing-frame-protection", name: "Missing frame protection", severity: "low" },
+    { header: "referrer-policy", id: "missing-referrer-policy", name: "Missing Referrer-Policy", severity: "low" },
+    { header: "permissions-policy", id: "missing-permissions-policy", name: "Missing Permissions-Policy", severity: "low" },
+  ];
+  for (const item of required) {
+    if (headers.has(item.header)) continue;
+    findings.push(
+      securityFinding(
+        item.id,
+        item.name,
+        `The initial HTTPS response does not include ${item.header}.`,
+        item.severity,
+        evidence({
+          confidence: "confirmed",
+          match: "header absent",
+          meaning: `The browser receives no ${item.header} policy from the initial response.`,
+          query: `GET https://${domain}/`,
+          recordType: "HTTP",
+          signal: "header",
+          value: `${item.header}: absent`,
+        }),
+      ),
+    );
+  }
+
+  const csp = headers.get("content-security-policy")?.toLowerCase();
+  if (csp) {
+    for (const directive of ["'unsafe-inline'", "'unsafe-eval'", "*"]) {
+      if (!csp.includes(directive)) continue;
+      findings.push(
+        securityFinding(
+          `weak-csp-${slug(directive)}`,
+          `Weak CSP directive ${directive}`,
+          "The published Content Security Policy contains a broadly permissive source directive.",
+          directive === "*" ? "medium" : "high",
+          evidence({
+            confidence: "confirmed",
+            match: directive,
+            meaning: "This directive reduces the protection provided by CSP; exploitability depends on the application.",
+            query: `GET https://${domain}/`,
+            recordType: "HTTP",
+            signal: "header",
+            value: truncate(csp, 500),
+          }),
+        ),
+      );
+    }
+  }
+  return findings;
+}
+
+function analyzeCookies(
+  domain: string,
+  headers: Headers,
+): DetectedTechnology[] {
+  const cookieHeader = headers.get("set-cookie");
+  if (!cookieHeader) return [];
+  const cookies = splitSetCookie(cookieHeader);
+  const frameworkCookies: Record<string, { id: string; name: string }> = {
+    "__cf_bm": { id: "cloudflare", name: "Cloudflare" },
+    "jsessionid": { id: "java-session", name: "Java web session" },
+    "phpsessid": { id: "php-session", name: "PHP session" },
+    ".aspxauth": { id: "aspnet-session", name: "ASP.NET authentication" },
+    "connect.sid": { id: "express-session", name: "Express session" },
+    "csrftoken": { id: "django-session", name: "Django" },
+    "sessionid": { id: "django-session", name: "Django" },
+    "_session_id": { id: "rails-session", name: "Ruby on Rails" },
+    "laravel_session": { id: "laravel-session", name: "Laravel" },
+    "koa:sess": { id: "koa-session", name: "Koa" },
+  };
+  const technologies: DetectedTechnology[] = [];
+  for (const cookie of cookies) {
+    const [pair, ...attributes] = cookie.split(";").map((part) => part.trim());
+    const name = pair.split("=")[0];
+    const lowerName = name.toLowerCase();
+    const framework = frameworkCookies[lowerName];
+    if (framework) {
+      technologies.push(
+        technologyFromEvidence(
+          {
+            category: framework.id === "cloudflare" ? "CDN" : "Web framework",
+            description:
+              framework.id === "cloudflare"
+                ? "Cloudflare was identified from its edge bot-management cookie."
+                : `${framework.name} was identified from a framework-specific cookie name.`,
+            hasLogin: null,
+            homepage: null,
+            id: framework.id,
+            name: framework.name,
+          },
+          evidence({
+            confidence: "strong",
+            match: name,
+            meaning:
+              framework.id === "cloudflare"
+                ? "The __cf_bm cookie is issued by Cloudflare Bot Management."
+                : "The cookie name is a common framework default; custom applications can reuse it.",
+            query: `GET https://${domain}/`,
+            recordType: "HTTP",
+            signal: "cookie",
+            value: name,
+          }),
+        ),
+      );
+    }
+    const lowerAttributes = attributes.map((value) => value.toLowerCase());
+    for (const missing of [
+      !lowerAttributes.includes("secure") ? "Secure" : null,
+      !lowerAttributes.includes("httponly") ? "HttpOnly" : null,
+      !lowerAttributes.some((value) => value.startsWith("samesite=")) ? "SameSite" : null,
+    ].filter((item): item is string => Boolean(item))) {
+      technologies.push(
+        securityFinding(
+          `cookie-${slug(name)}-missing-${missing.toLowerCase()}`,
+          `Cookie missing ${missing}`,
+          `The ${name} cookie does not advertise the ${missing} attribute.`,
+          "medium",
+          evidence({
+            confidence: "confirmed",
+            match: name,
+            meaning: `The initial Set-Cookie header lacks ${missing}; application context determines actual impact.`,
+            query: `GET https://${domain}/`,
+            recordType: "HTTP",
+            signal: "cookie",
+            value: `${name}; ${attributes.join("; ")}`,
+          }),
+        ),
+      );
+    }
+  }
+  return technologies;
+}
+
+function analyzePassiveWaf(
+  domain: string,
+  headers: Headers,
+): DetectedTechnology[] {
+  const joined = [...headers.entries()].map(([key, value]) => `${key}: ${value}`).join("\n");
+  const rules = [
+    { id: "cloudflare-waf", name: "Cloudflare edge/WAF", pattern: /(?:cf-ray|server:\s*cloudflare)/i },
+    { id: "akamai-waf", name: "Akamai edge/WAF", pattern: /akamai/i },
+    { id: "imperva-waf", name: "Imperva edge/WAF", pattern: /(?:incap_ses|visid_incap|x-iinfo)/i },
+    { id: "sucuri-waf", name: "Sucuri WAF", pattern: /(?:x-sucuri-id|sucuri)/i },
+  ];
+  return rules.flatMap((rule) => {
+    const match = joined.match(rule.pattern)?.[0];
+    if (!match) return [];
+    return [
+      securityFinding(
+        rule.id,
+        rule.name,
+        `${rule.name} was identified passively from ordinary response headers.`,
+        "informational",
+        evidence({
+          confidence: "strong",
+          match,
+          meaning: "Passive header fingerprinting avoids attack payloads; headers can be customized or removed.",
+          query: `GET https://${domain}/`,
+          recordType: "HTTP",
+          signal: "waf",
+          value: match,
+        }),
+      ),
+    ];
+  });
+}
+
+function analyzeMetadata(domain: string, html: string): DetectedTechnology[] {
+  const technologies: DetectedTechnology[] = [];
+  const jsonLd = [...html.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  if (jsonLd.length > 0) {
+    technologies.push(
+      technologyFromEvidence(
+        {
+          category: "Search & webmaster",
+          description: "The site publishes structured JSON-LD metadata.",
+          hasLogin: null,
+          homepage: null,
+          id: "json-ld",
+          name: "JSON-LD structured data",
+        },
+        evidence({
+          confidence: "confirmed",
+          match: "application/ld+json",
+          meaning: "Structured metadata can expose organization names, social profiles, product types, and contact points.",
+          query: `GET https://${domain}/`,
+          recordType: "HTML",
+          signal: "json-ld",
+          value: `blocks: ${jsonLd.length}`,
+        }),
+      ),
+    );
+  }
+  return technologies;
+}
+
+function analyzeJsBody(
+  scriptUrl: string,
+  body: string,
+): DetectedTechnology[] {
+  const technologies: DetectedTechnology[] = [];
+  const patterns = [
+    { id: "next-js-bundle", name: "Next.js bundle", category: "Web framework" as const, pattern: /__NEXT_DATA__|_next\/static/i },
+    { id: "nuxt-js-bundle", name: "Nuxt bundle", category: "Web framework" as const, pattern: /__NUXT__|_nuxt\//i },
+    { id: "apollo-client", name: "Apollo Client", category: "Web framework" as const, pattern: /__APOLLO_STATE__|ApolloClient/i },
+    { id: "webpack-bundle", name: "Webpack bundle", category: "Web framework" as const, pattern: /webpackChunk|__webpack_require__/i },
+    { id: "vite-bundle", name: "Vite bundle", category: "Web framework" as const, pattern: /__vite__|vite\/preload-helper/i },
+  ];
+  for (const rule of patterns) {
+    const match = body.match(rule.pattern)?.[0];
+    if (!match) continue;
+    technologies.push(
+      technologyFromEvidence(
+        {
+          category: rule.category,
+          description: `${rule.name} was identified inside a fetched public JavaScript bundle.`,
+          hasLogin: null,
+          homepage: null,
+          id: rule.id,
+          name: rule.name,
+        },
+        evidence({
+          confidence: "strong",
+          match,
+          meaning: "The signature appears in a public JavaScript asset loaded by the site.",
+          query: `GET ${scriptUrl}`,
+          recordType: "FILE",
+          signal: "js-bundle",
+          value: match,
+        }),
+      ),
+    );
+  }
+  const secretPatterns = [
+    { label: "AWS access-key-shaped identifier", pattern: /\bAKIA[0-9A-Z]{16}\b/g },
+    { label: "Google API-key-shaped identifier", pattern: /\bAIza[0-9A-Za-z_-]{30,45}\b/g },
+    { label: "Stripe publishable-key-shaped identifier", pattern: /\bpk_(?:live|test)_[0-9A-Za-z]{12,}\b/g },
+    { label: "Sentry DSN", pattern: /https:\/\/[0-9a-f]{16,64}@[^"'\s]+\/\d+/gi },
+  ];
+  for (const item of secretPatterns) {
+    const value = body.match(item.pattern)?.[0];
+    if (!value) continue;
+    technologies.push(
+      securityFinding(
+        `client-key-${slug(item.label)}`,
+        item.label,
+        "A public JavaScript bundle contains a vendor credential-shaped identifier. SenderStack stores only a redacted fingerprint.",
+        item.label.includes("publishable") ? "informational" : "medium",
+        evidence({
+          confidence: "strong",
+          match: item.label,
+          meaning: "Client-side keys may be intentionally public, but they reveal vendor usage and should have appropriate restrictions.",
+          query: `GET ${scriptUrl}`,
+          recordType: "FILE",
+          signal: "js-bundle",
+          value: redactSecret(value),
+        }),
+      ),
+    );
+  }
+  return technologies;
+}
+
+function pathFinding(domain: string, record: PathProbeRecord): DetectedTechnology {
+  const severity = pathSeverity(record.path);
+  const signal =
+    record.path.startsWith("/.well-known/")
+      ? "well-known"
+      : /^\/api|swagger|openapi|graphql/i.test(record.path)
+        ? "api-discovery"
+        : "path-probe";
+  return securityFinding(
+    `path-${slug(record.path)}`,
+    `Public path · ${record.path}`,
+    `The server returned HTTP ${record.statusCode} for a curated public-path probe.`,
+    severity,
+    evidence({
+      confidence: record.statusCode === 200 ? "strong" : "indicative",
+      match: record.path,
+      meaning: "Existence is inferred from a distinct 200/401/403 HEAD response; no authentication or payload was attempted.",
+      query: `HEAD https://${domain}${record.path}`,
+      recordType: "HTTP",
+      signal,
+      value: `HTTP ${record.statusCode}${record.contentType ? ` · ${record.contentType}` : ""}`,
+    }),
+  );
+}
+
+function securityFinding(
+  id: string,
+  name: string,
+  description: string,
+  severity: Severity,
+  findingEvidence: TechnologyEvidence,
+): DetectedTechnology {
+  return technologyFromEvidence(
+    {
+      category: "Security",
+      description,
+      hasLogin: null,
+      homepage: null,
+      id,
+      name,
+      severity,
+    },
+    findingEvidence,
+  );
+}
+
+function evidence(
+  item: TechnologyEvidence,
+): TechnologyEvidence {
+  return item;
+}
+
+function outcome(
+  context: StageContext,
+  intelligence: Partial<PublicIntelligence>,
+  technologies: DetectedTechnology[],
+): IntelligenceStageOutcome {
+  return {
+    intelligence,
+    lookupCount: context.client.lookupCount,
+    technologies: mergeTechnologies(technologies),
+    warnings: [...context.warnings, ...context.client.warnings],
+  };
+}
+
+function emptyWebProfile(): PublicWebProfile {
+  return {
+    analyticsIds: [],
+    apiEndpoints: [],
+    cookieNames: [],
+    faviconHash: null,
+    headers: {},
+    hreflangs: [],
+    metadata: {},
+    paths: [],
+    robotsPaths: [],
+    scriptSources: [],
+    sitemapUrls: [],
+  };
+}
+
+export function combinedWeb(
+  stageResults: Partial<Record<ReconStageId, ReconStageResult>>,
+): PublicWebProfile {
+  const profiles = Object.values(stageResults)
+    .map((stage) => stage?.intelligence?.web)
+    .filter((web): web is PublicWebProfile => Boolean(web));
+  const merged = emptyWebProfile();
+  for (const web of profiles) {
+    merged.analyticsIds.push(...web.analyticsIds);
+    merged.apiEndpoints.push(...web.apiEndpoints);
+    merged.cookieNames.push(...web.cookieNames);
+    merged.faviconHash ??= web.faviconHash;
+    Object.assign(merged.headers, web.headers);
+    merged.hreflangs.push(...web.hreflangs);
+    Object.assign(merged.metadata, web.metadata);
+    merged.paths.push(...web.paths);
+    merged.robotsPaths.push(...web.robotsPaths);
+    merged.scriptSources.push(...web.scriptSources);
+    merged.sitemapUrls.push(...web.sitemapUrls);
+  }
+  merged.analyticsIds = unique(merged.analyticsIds);
+  merged.apiEndpoints = unique(merged.apiEndpoints);
+  merged.cookieNames = unique(merged.cookieNames);
+  merged.hreflangs = unique(merged.hreflangs);
+  merged.paths = dedupeBy(merged.paths, (item) => item.path);
+  merged.robotsPaths = unique(merged.robotsPaths);
+  merged.scriptSources = unique(merged.scriptSources);
+  merged.sitemapUrls = unique(merged.sitemapUrls);
+  return merged;
+}
+
+function uniqueFoundationIps(
+  stages: Partial<Record<ReconStageId, ReconStageResult>>,
+): string[] {
+  return unique(
+    (stages.foundation?.foundation ?? []).flatMap((query) =>
+      query.records
+        .filter((record) => record.type === "A" || record.type === "AAAA")
+        .map((record) => record.data),
+    ),
+  );
+}
+
+function normalizeDiscoveredHostname(
+  rawName: string,
+  domain: string,
+): string | null {
+  const hostname = rawName
+    .trim()
+    .toLowerCase()
+    .replace(/^\*\./, "")
+    .replace(/\.$/, "");
+  if (!/^[a-z0-9.-]+$/.test(hostname)) return null;
+  if (hostname !== domain && !hostname.endsWith(`.${domain}`)) return null;
+  return hostname;
+}
+
+function isSensitiveHostname(hostname: string): boolean {
+  return hostname
+    .split(".")
+    .some((label) => SENSITIVE_LABELS.has(label) || /^(?:dev|test|stage|qa|uat)[-_]?\d*$/.test(label));
+}
+
+function isSensitivePath(path: string): boolean {
+  return /(?:admin|backup|config|internal|private|secret|stage|test|dev|actuator|swagger|graphql|\.git|\.env|dump|db\.sql)/i.test(
+    path,
+  );
+}
+
+function extractAttributeUrls(
+  html: string,
+  tag: string,
+  attribute: string,
+  baseUrl: string,
+  limit: number,
+): string[] {
+  const pattern = new RegExp(`<${tag}\\b([^>]*)>`, "gi");
+  const attributePattern = new RegExp(
+    `\\b${attribute}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>]+))`,
+    "i",
+  );
+  const urls: string[] = [];
+  for (const match of html.matchAll(pattern)) {
+    const raw = (match[1] ?? "").match(attributePattern);
+    const value = raw?.[1] ?? raw?.[2] ?? raw?.[3];
+    if (!value) continue;
+    try {
+      const resolved = new URL(value, baseUrl);
+      if (resolved.protocol === "https:") urls.push(resolved.toString());
+    } catch {
+      continue;
+    }
+    if (urls.length >= limit) break;
+  }
+  return unique(urls);
+}
+
+function extractApiEndpoints(value: string): string[] {
+  const endpoints = new Set<string>();
+  for (const match of value.matchAll(
+    /(?:https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:api|graphql|v\d+)\/?[a-z0-9_?&=./-]*|\/(?:api|graphql|v\d+)\/[a-z0-9_?&=./-]+)/gi,
+  )) {
+    endpoints.add(match[0].slice(0, 500));
+    if (endpoints.size >= 250) break;
+  }
+  return [...endpoints];
+}
+
+function extractAnalyticsIds(value: string): string[] {
+  return unique(
+    [
+      ...value.matchAll(/\b(?:GTM-[A-Z0-9]+|UA-\d+-\d+|G-[A-Z0-9]{5,}|AW-\d{5,})\b/gi),
+    ].map((match) => match[0].toUpperCase()),
+  ).slice(0, 100);
+}
+
+function extractHreflangs(html: string): string[] {
+  return unique(
+    [...html.matchAll(/\bhreflang\s*=\s*["']([^"']+)["']/gi)].map(
+      (match) => match[1].toLowerCase(),
+    ),
+  ).slice(0, 100);
+}
+
+function extractMetadata(html: string): Record<string, string> {
+  const metadata: Record<string, string> = {};
+  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attributes = match[1] ?? "";
+    const key =
+      attributes.match(/\b(?:name|property)\s*=\s*["']([^"']+)["']/i)?.[1];
+    const content = attributes.match(/\bcontent\s*=\s*["']([^"']*)["']/i)?.[1];
+    if (!key || !content || Object.keys(metadata).length >= 50) continue;
+    metadata[key.toLowerCase()] = decodeXml(content).slice(0, 500);
+  }
+  return metadata;
+}
+
+function extractCookieNames(headers: Headers): string[] {
+  const value = headers.get("set-cookie");
+  if (!value) return [];
+  return unique(
+    splitSetCookie(value)
+      .map((cookie) => cookie.split(";", 1)[0].split("=", 1)[0].trim())
+      .filter(Boolean),
+  );
+}
+
+function securityHeaders(headers: Headers): Record<string, string> {
+  const names = [
+    "strict-transport-security",
+    "content-security-policy",
+    "x-frame-options",
+    "x-content-type-options",
+    "referrer-policy",
+    "permissions-policy",
+    "cross-origin-opener-policy",
+    "cross-origin-embedder-policy",
+    "server",
+    "x-powered-by",
+  ];
+  return Object.fromEntries(
+    names.flatMap((name) => {
+      const value = headers.get(name);
+      return value ? [[name, truncate(value, 2_000)]] : [];
+    }),
+  );
+}
+
+function shodanFaviconHash(bytes: Uint8Array): number {
+  let binary = "";
+  for (let index = 0; index < bytes.length; index += 8_192) {
+    binary += String.fromCharCode(...bytes.slice(index, index + 8_192));
+  }
+  const base64 = `${btoa(binary).match(/.{1,76}/g)?.join("\n") ?? ""}\n`;
+  return murmurHash3(base64, 0);
+}
+
+function murmurHash3(value: string, seed: number): number {
+  const remainder = value.length & 3;
+  const bytes = value.length - remainder;
+  let hash = seed;
+  let index = 0;
+  while (index < bytes) {
+    let key =
+      (value.charCodeAt(index) & 0xff) |
+      ((value.charCodeAt(index + 1) & 0xff) << 8) |
+      ((value.charCodeAt(index + 2) & 0xff) << 16) |
+      ((value.charCodeAt(index + 3) & 0xff) << 24);
+    index += 4;
+    key = Math.imul(key, 0xcc9e2d51);
+    key = (key << 15) | (key >>> 17);
+    key = Math.imul(key, 0x1b873593);
+    hash ^= key;
+    hash = (hash << 13) | (hash >>> 19);
+    hash = Math.imul(hash, 5) + 0xe6546b64;
+  }
+  let key = 0;
+  if (remainder === 3) key ^= (value.charCodeAt(index + 2) & 0xff) << 16;
+  if (remainder >= 2) key ^= (value.charCodeAt(index + 1) & 0xff) << 8;
+  if (remainder >= 1) {
+    key ^= value.charCodeAt(index) & 0xff;
+    key = Math.imul(key, 0xcc9e2d51);
+    key = (key << 15) | (key >>> 17);
+    key = Math.imul(key, 0x1b873593);
+    hash ^= key;
+  }
+  hash ^= value.length;
+  hash ^= hash >>> 16;
+  hash = Math.imul(hash, 0x85ebca6b);
+  hash ^= hash >>> 13;
+  hash = Math.imul(hash, 0xc2b2ae35);
+  hash ^= hash >>> 16;
+  return hash | 0;
+}
+
+function parseSslLabsCertificate(value: unknown): CertificateRecord | null {
+  const root = objectValue(value);
+  const endpoints = arrayValue(root?.endpoints).map(objectValue).filter(Boolean);
+  const endpoint = endpoints[0];
+  const details = objectValue(endpoint?.details);
+  const cert = objectValue(details?.cert);
+  if (!cert) return null;
+  return {
+    expiresAt: timestampToIso(cert.notAfter),
+    grade: stringValue(endpoint?.grade),
+    issuer: stringValue(cert.issuerSubject),
+    sans: stringArray(cert.altNames).slice(0, 250),
+    source: "ssllabs-cache",
+    subject: stringValue(cert.subject),
+  };
+}
+
+function versionedTechnologies(
+  stages: Partial<Record<ReconStageId, ReconStageResult>>,
+): Array<{ name: string; version: string }> {
+  const found = new Map<string, { name: string; version: string }>();
+  for (const technology of Object.values(stages).flatMap(
+    (stage) => stage?.technologies ?? [],
+  )) {
+    for (const item of technology.evidence) {
+      const version = item.value.match(/\b\d+\.\d+(?:\.\d+){0,2}\b/)?.[0];
+      if (!version) continue;
+      found.set(`${technology.id}:${version}`, { name: technology.name, version });
+    }
+  }
+  return [...found.values()];
+}
+
+function severityFromCvss(score: number | null): Severity {
+  if (score === null) return "informational";
+  if (score >= 9) return "critical";
+  if (score >= 7) return "high";
+  if (score >= 4) return "medium";
+  return "low";
+}
+
+function cveDescription(cve: Record<string, unknown> | null): string {
+  const descriptions = arrayValue(cve?.descriptions).map(objectValue).filter(Boolean);
+  return (
+    descriptions.find((item) => stringValue(item?.lang) === "en")
+      ? stringValue(descriptions.find((item) => stringValue(item?.lang) === "en")?.value)
+      : stringValue(descriptions[0]?.value)
+  ) ?? "";
+}
+
+function cveScore(cve: Record<string, unknown> | null): number | null {
+  const metrics = objectValue(cve?.metrics);
+  for (const key of ["cvssMetricV31", "cvssMetricV30", "cvssMetricV2"]) {
+    const metric = objectValue(arrayValue(metrics?.[key])[0]);
+    const data = objectValue(metric?.cvssData);
+    const score = numberValue(data?.baseScore);
+    if (score !== null) return score;
+  }
+  return null;
+}
+
+function rdapOrganization(payload: Record<string, unknown> | null): string | null {
+  for (const entity of arrayValue(payload?.entities).map(objectValue).filter(Boolean)) {
+    const vcard = arrayValue(entity?.vcardArray);
+    const rows = Array.isArray(vcard[1]) ? vcard[1] : [];
+    for (const row of rows) {
+      if (!Array.isArray(row) || row[0] !== "org") continue;
+      return stringValue(row[3]);
+    }
+  }
+  return null;
+}
+
+function rdapRegistrar(payload: Record<string, unknown> | null): string | null {
+  for (const entity of arrayValue(payload?.entities).map(objectValue).filter(Boolean)) {
+    if (!stringArray(entity?.roles).includes("registrar")) continue;
+    const vcard = arrayValue(entity?.vcardArray);
+    const rows = Array.isArray(vcard[1]) ? vcard[1] : [];
+    for (const row of rows) {
+      if (!Array.isArray(row) || row[0] !== "fn") continue;
+      return stringValue(row[3]);
+    }
+    return stringValue(entity?.handle);
+  }
+  return null;
+}
+
+function eventDate(
+  events: Array<Record<string, unknown> | null>,
+  action: string,
+): string | null {
+  const event = events.find(
+    (item) => stringValue(item?.eventAction)?.toLowerCase() === action,
+  );
+  return stringValue(event?.eventDate);
+}
+
+function classifyNetwork(
+  organization: string,
+): AsnRecord["classification"] {
+  if (/amazon|google|microsoft|cloudflare|akamai|fastly|digitalocean|hetzner|oracle cloud/i.test(organization)) {
+    return "cloud";
+  }
+  if (/hosting|network|telecom|communications|internet|data center|datacenter/i.test(organization)) {
+    return "shared";
+  }
+  return organization === "Unknown network" ? "unknown" : "company";
+}
+
+function dedupeAsns(records: AsnRecord[]): AsnRecord[] {
+  return dedupeBy(records, (item) => `${item.asn}:${item.prefix}`);
+}
+
+function pathSeverity(path: string): Severity {
+  if (/\.git|\.env$|dump\.sql|db\.sql|actuator\/(?:env|mappings)/i.test(path)) {
+    return "critical";
+  }
+  if (/server-status|server-info|phpinfo|config\.|swagger|openapi/i.test(path)) {
+    return "high";
+  }
+  if (/admin|manage|console|graphql|package\.json|composer|Gemfile/i.test(path)) {
+    return "medium";
+  }
+  if (path.startsWith("/.well-known/")) return "informational";
+  return "low";
+}
+
+function sameHeadSignature(
+  candidate: PublicFetchResult,
+  baseline: PublicFetchResult | null,
+): boolean {
+  if (!baseline || candidate.statusCode !== baseline.statusCode) return false;
+  const candidateType = candidate.headers.get("content-type");
+  const baselineType = baseline.headers.get("content-type");
+  if (
+    (candidate.statusCode === 401 || candidate.statusCode === 403) &&
+    candidateType === baselineType
+  ) {
+    // A site-wide authentication or access-control response is not evidence
+    // that the probed path exists. Only a response distinct from the random
+    // baseline can support a path finding.
+    return true;
+  }
+  const candidateLength = candidate.headers.get("content-length");
+  const baselineLength = baseline.headers.get("content-length");
+  const candidateEtag = candidate.headers.get("etag");
+  const baselineEtag = baseline.headers.get("etag");
+  return Boolean(
+    (candidateEtag && baselineEtag && candidateEtag === baselineEtag) ||
+      (candidateLength &&
+        baselineLength &&
+        candidateLength === baselineLength &&
+        candidateType === baselineType),
+  );
+}
+
+function packageNamesLinkedToDomain(
+  ecosystem: "docker" | "maven" | "npm" | "pypi" | "rubygems",
+  body: string,
+  domain: string,
+  fallbackName: string,
+): string[] {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  const root = objectValue(payload);
+  if (!root) return [];
+
+  if (ecosystem === "maven") {
+    return unique(
+      arrayValue(objectValue(root.response)?.docs)
+        .map(objectValue)
+        .filter((doc) => stringValue(doc?.g)?.toLowerCase() === domain.toLowerCase())
+        .map((doc) => {
+          const group = stringValue(doc?.g);
+          const artifact = stringValue(doc?.a);
+          return group && artifact ? `${group}:${artifact}` : null;
+        })
+        .filter((name): name is string => Boolean(name)),
+    );
+  }
+
+  if (ecosystem === "npm") {
+    const references = [
+      stringValue(root.homepage),
+      stringValue(root.repository),
+      stringValue(objectValue(root.repository)?.url),
+      stringValue(objectValue(root.bugs)?.url),
+    ];
+    return references.some((value) => referencesDomain(value, domain))
+      ? [stringValue(root.name) ?? fallbackName]
+      : [];
+  }
+
+  if (ecosystem === "pypi") {
+    const info = objectValue(root.info);
+    const references = [
+      stringValue(info?.home_page),
+      stringValue(info?.project_url),
+      ...Object.values(objectValue(info?.project_urls) ?? {}).map(stringValue),
+      stringValue(info?.author_email),
+      stringValue(info?.maintainer_email),
+    ];
+    return references.some((value) => referencesDomain(value, domain))
+      ? [stringValue(info?.name) ?? fallbackName]
+      : [];
+  }
+
+  if (ecosystem === "rubygems") {
+    const references = [
+      stringValue(root.homepage_uri),
+      stringValue(root.source_code_uri),
+      stringValue(root.documentation_uri),
+      stringValue(root.bug_tracker_uri),
+      stringValue(root.mailing_list_uri),
+    ];
+    return references.some((value) => referencesDomain(value, domain))
+      ? [stringValue(root.name) ?? fallbackName]
+      : [];
+  }
+
+  return unique(
+    arrayValue(root.results)
+      .map(objectValue)
+      .filter((result) =>
+        [
+          stringValue(result?.description),
+          stringValue(result?.full_description),
+        ].some((value) => referencesDomain(value, domain)),
+      )
+      .map((result) => stringValue(result?.repo_name) ?? stringValue(result?.name))
+      .filter((name): name is string => Boolean(name)),
+  );
+}
+
+function referencesDomain(
+  value: string | null,
+  domain: string,
+): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  const expected = domain.toLowerCase();
+  if (normalized === expected || normalized.endsWith(`@${expected}`)) {
+    return true;
+  }
+  try {
+    const hostname = new URL(normalized).hostname.replace(/\.$/, "");
+    return hostname === expected || hostname.endsWith(`.${expected}`);
+  } catch {
+    return false;
+  }
+}
+
+function redactSecret(value: string): string {
+  if (value.length <= 10) return "<redacted>";
+  return `${value.slice(0, 5)}…${value.slice(-4)} (${value.length} chars)`;
+}
+
+function splitSetCookie(value: string): string[] {
+  return value.split(/,(?=\s*[^;,=\s]+=[^;,]*)/g);
+}
+
+function hostnameSuffix(value: string): string {
+  const hostname = value
+    .replace(/^\d+\s+/, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
+  const labels = hostname.split(".").filter(Boolean);
+  return labels.slice(-Math.min(3, labels.length)).join(".");
+}
+
+function addUnknown(
+  target: Map<string, UnknownFingerprint>,
+  observation: UnknownFingerprint,
+): void {
+  if (!observation.value || observation.value.length < 2) return;
+  target.set(
+    `${observation.fingerprintType}:${observation.value}`,
+    observation,
+  );
+}
+
+function stableToken(value: string): string {
+  let hash = 2166136261;
+  for (const character of value) {
+    hash ^= character.charCodeAt(0);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function waybackTimestamp(value: string | null): string | null {
+  if (!value || !/^\d{14}$/.test(value)) return null;
+  return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(8, 10)}:${value.slice(10, 12)}:${value.slice(12, 14)}.000Z`;
+}
+
+function isUrlForDomain(value: string, domain: string): boolean {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    return hostname === domain || hostname.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}
+
+function timestampToIso(value: unknown): string | null {
+  const timestamp = numberValue(value);
+  return timestamp === null ? null : new Date(timestamp).toISOString();
+}
+
+function decodeXml(value: string): string {
+  return value
+    .replace(/&amp;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">");
+}
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function arrayValue(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function stringArray(value: unknown): string[] {
+  return arrayValue(value)
+    .map(stringValue)
+    .filter((item): item is string => Boolean(item));
+}
+
+function stringValue(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function numberValue(value: unknown): number | null {
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function unique<T>(values: T[]): T[] {
+  return [...new Set(values)];
+}
+
+function dedupeBy<T>(values: T[], key: (value: T) => string): T[] {
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const id = key(value);
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+}
+
+function slug(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 100);
+}
+
+function truncate(value: string, length: number): string {
+  return value.length <= length ? value : `${value.slice(0, length - 1)}…`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "Public source failed.";
+}
+
+function delay(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}

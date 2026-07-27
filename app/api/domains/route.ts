@@ -13,6 +13,8 @@ import {
   assembleReconResult,
   runReconStage,
 } from "@/lib/recon/stages";
+import { applyApprovedFingerprints } from "@/lib/learning";
+import { mergeTechnologies } from "@/lib/recon/catalog";
 import {
   RECON_STAGE_IDS,
   type ReconScanSession,
@@ -133,7 +135,16 @@ export async function POST(request: Request): Promise<Response> {
 
     const stageResult = await runReconStage(domain, requestedStage, {
       initialDnsResults: session.stageResults.foundation?.foundation,
+      priorStageResults: session.stageResults,
     });
+    if (requestedStage === "learning") {
+      stageResult.technologies = mergeTechnologies(
+        stageResult.technologies,
+        await applyApprovedFingerprints(
+          stageResult.intelligence?.unknownFingerprints ?? [],
+        ),
+      );
+    }
     session = await saveReconStage(session.id, stageResult);
 
     let saved: DomainInventoryItem | null = null;

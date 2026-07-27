@@ -42,7 +42,9 @@ body {
 }
 
 button,
-input {
+input,
+select,
+textarea {
   font: inherit;
 }
 
@@ -54,6 +56,8 @@ summary {
 
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
 a:focus-visible,
 summary:focus-visible {
   outline: 3px solid rgba(15, 118, 95, 0.35);
@@ -67,9 +71,173 @@ summary:focus-visible {
 .site-header,
 .hero,
 .inventory-section,
+.learning-section,
 .site-footer {
   width: min(1180px, calc(100% - 48px));
   margin: 0 auto;
+}
+
+.learning-section {
+  padding: 72px 0 80px;
+  border-top: 1px solid rgba(23, 33, 31, 0.16);
+}
+
+.learning-count {
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 11px;
+}
+
+.learning-intro {
+  max-width: 760px;
+  margin: -8px 0 28px;
+  color: var(--muted);
+  line-height: 1.7;
+}
+
+.learning-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 0.85fr) minmax(380px, 1.15fr);
+  min-height: 420px;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.learning-list {
+  max-height: 560px;
+  overflow: auto;
+  padding: 10px;
+  border-right: 1px solid var(--line);
+}
+
+.learning-item {
+  display: grid;
+  width: 100%;
+  gap: 5px;
+  padding: 14px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.learning-item:hover,
+.learning-item-selected {
+  background: rgba(156, 232, 211, 0.22);
+}
+
+.learning-item span,
+.learning-item small,
+.learning-review span {
+  color: var(--muted);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.learning-item strong {
+  overflow: hidden;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.learning-review {
+  display: grid;
+  align-content: start;
+  gap: 18px;
+  padding: 28px;
+}
+
+.learning-review > div:first-child {
+  display: grid;
+  gap: 8px;
+}
+
+.learning-review code {
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.learning-review label {
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.learning-review input,
+.learning-review select,
+.learning-review textarea {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+}
+
+.learning-review textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.learning-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.learning-actions button {
+  padding: 10px 14px;
+  border: 1px solid var(--ink);
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--ink);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.learning-actions button:last-child {
+  background: transparent;
+}
+
+.learning-actions button:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
+
+.learning-placeholder,
+.learning-empty {
+  display: grid;
+  min-height: 180px;
+  place-items: center;
+  padding: 32px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.learning-message {
+  margin: 16px 0 0;
+  color: var(--accent-dark);
+  font-size: 12px;
 }
 
 .site-header {
@@ -1049,6 +1217,16 @@ summary:focus-visible {
     grid-column: auto;
   }
 
+  .learning-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .learning-list {
+    max-height: 320px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
   .posture-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1058,6 +1236,7 @@ summary:focus-visible {
   .site-header,
   .hero,
   .inventory-section,
+  .learning-section,
   .site-footer {
     width: min(100% - 28px, 1180px);
   }

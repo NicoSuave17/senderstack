@@ -54,7 +54,8 @@ async function initializeSchema(): Promise<void> {
         category TEXT NOT NULL,
         description TEXT NOT NULL,
         homepage TEXT,
-        has_login INTEGER
+        has_login INTEGER,
+        severity TEXT
       )
     `),
     d1.prepare(`
@@ -96,6 +97,105 @@ async function initializeSchema(): Promise<void> {
         updated_at INTEGER NOT NULL
       )
     `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS ct_subdomains (
+        domain_id TEXT NOT NULL,
+        subdomain TEXT NOT NULL,
+        source TEXT NOT NULL,
+        addresses_json TEXT NOT NULL DEFAULT '[]',
+        cname TEXT,
+        first_seen_in_ct TEXT,
+        last_seen_in_ct TEXT,
+        sensitive INTEGER NOT NULL DEFAULT 0,
+        last_checked_at INTEGER NOT NULL,
+        PRIMARY KEY (domain_id, subdomain),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_asns (
+        domain_id TEXT NOT NULL,
+        asn TEXT NOT NULL,
+        org_name TEXT NOT NULL,
+        prefix TEXT NOT NULL,
+        classification TEXT NOT NULL,
+        source_ip TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (domain_id, asn, prefix),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_certificates (
+        domain_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        subject TEXT NOT NULL DEFAULT '',
+        issuer TEXT,
+        expires_at TEXT,
+        grade TEXT,
+        sans_json TEXT NOT NULL DEFAULT '[]',
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (domain_id, source, subject),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_whois (
+        domain_id TEXT PRIMARY KEY NOT NULL,
+        organization TEXT,
+        registrar TEXT,
+        created_at TEXT,
+        expires_at TEXT,
+        updated_at TEXT,
+        name_servers_json TEXT NOT NULL DEFAULT '[]',
+        last_checked_at INTEGER NOT NULL,
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS fingerprint_observations (
+        id TEXT PRIMARY KEY NOT NULL,
+        fingerprint_type TEXT NOT NULL,
+        value TEXT NOT NULL,
+        sample TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'observed',
+        provider_id TEXT,
+        provider_name TEXT,
+        category TEXT,
+        description TEXT,
+        homepage TEXT,
+        approved_at INTEGER,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        domain_count INTEGER NOT NULL DEFAULT 1,
+        UNIQUE (fingerprint_type, value)
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_fingerprint_observations (
+        domain_id TEXT NOT NULL,
+        fingerprint_id TEXT NOT NULL,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        PRIMARY KEY (domain_id, fingerprint_id),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE,
+        FOREIGN KEY (fingerprint_id) REFERENCES fingerprint_observations(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_changes (
+        id TEXT PRIMARY KEY NOT NULL,
+        domain_id TEXT NOT NULL,
+        change_type TEXT NOT NULL,
+        description TEXT NOT NULL,
+        detected_at INTEGER NOT NULL,
+        previous_check_id TEXT,
+        current_check_id TEXT NOT NULL,
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS domains_last_checked_idx ON domains(last_checked_at)",
     ),
@@ -108,6 +208,33 @@ async function initializeSchema(): Promise<void> {
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS recon_scans_updated_idx ON recon_scans(updated_at)",
     ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS ct_subdomains_domain_source_idx ON ct_subdomains(domain_id, source)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS ct_subdomains_subdomain_idx ON ct_subdomains(subdomain)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_asns_domain_idx ON domain_asns(domain_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_asns_asn_idx ON domain_asns(asn)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_certificates_domain_idx ON domain_certificates(domain_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_certificates_expiry_idx ON domain_certificates(expires_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS fingerprint_observations_status_domains_idx ON fingerprint_observations(status, domain_count)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_fingerprint_domain_idx ON domain_fingerprint_observations(domain_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_changes_domain_detected_idx ON domain_changes(domain_id, detected_at)",
+    ),
   ]);
 
   const toolColumns = await d1
@@ -116,6 +243,31 @@ async function initializeSchema(): Promise<void> {
   if (!toolColumns.results.some((column) => column.name === "has_login")) {
     await d1
       .prepare("ALTER TABLE tools ADD COLUMN has_login INTEGER")
+      .run();
+  }
+  if (!toolColumns.results.some((column) => column.name === "severity")) {
+    await d1
+      .prepare("ALTER TABLE tools ADD COLUMN severity TEXT")
+      .run();
+  }
+
+  const fingerprintColumns = await d1
+    .prepare("PRAGMA table_info(fingerprint_observations)")
+    .all<{ name: string }>();
+  const fingerprintAdditions = [
+    ["provider_id", "TEXT"],
+    ["provider_name", "TEXT"],
+    ["category", "TEXT"],
+    ["description", "TEXT"],
+    ["homepage", "TEXT"],
+    ["approved_at", "INTEGER"],
+  ] as const;
+  for (const [name, type] of fingerprintAdditions) {
+    if (fingerprintColumns.results.some((column) => column.name === name)) {
+      continue;
+    }
+    await d1
+      .prepare(`ALTER TABLE fingerprint_observations ADD COLUMN ${name} ${type}`)
       .run();
   }
 }

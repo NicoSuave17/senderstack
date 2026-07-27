@@ -131,7 +131,9 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    const stageResult = await runReconStage(domain, requestedStage);
+    const stageResult = await runReconStage(domain, requestedStage, {
+      initialDnsResults: session.stageResults.foundation?.foundation,
+    });
     session = await saveReconStage(session.id, stageResult);
 
     let saved: DomainInventoryItem | null = null;
@@ -149,7 +151,7 @@ export async function POST(request: Request): Promise<Response> {
     console.log(
       JSON.stringify({
         domain,
-        event: "dns_recon_stage_completed",
+        event: "domain_recon_stage_completed",
         scanId: session.id,
         stage: requestedStage,
         technologyCount: resolution?.technologies.length ?? null,
@@ -172,7 +174,7 @@ export async function POST(request: Request): Promise<Response> {
     if (!isInputError) {
       console.error(
         JSON.stringify({
-          event: "dns_recon_failed",
+          event: "domain_recon_failed",
           message: errorMessage(error),
         }),
       );
@@ -184,7 +186,7 @@ export async function POST(request: Request): Promise<Response> {
           ? error instanceof DomainInputError
             ? error.message
             : "Send a valid JSON request."
-          : "The DNS intelligence scan could not be completed.",
+          : "The domain intelligence scan could not be completed.",
       },
       { status: isInputError ? 400 : 500 },
     );

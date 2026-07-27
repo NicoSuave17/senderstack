@@ -1,13 +1,18 @@
 # Detection coverage and evidence policy
 
-This document is the source of truth for what SenderStack may claim from DNS.
+This document is the source of truth for what SenderStack may claim from DNS
+and a website's initial HTML response.
 
 ## Governing constraints
 
-- Target domains are inspected with DNS questions only. SenderStack never fetches
-  their pages, headers, scripts, favicons, or APIs.
+- Target domains are inspected with public DNS plus one bounded HTTPS fetch of
+  the initial page. SenderStack does not execute page JavaScript, load external
+  assets, submit forms, retain cookies, or call target APIs.
 - A detection must preserve the record, query name, matched fingerprint, signal,
   and confidence so another service can audit the claim.
+- The fetched page body is not stored. Evidence is reduced to short matching
+  snippets and repeated evidence is capped per technology and signal, without
+  dropping the technology detection.
 - Fingerprints that merely look like `vendor-verification=...` are not accepted
   unless they are part of the curated clean mapping. The supplied planning text
   explicitly retracted its generated airline/tool token list; those fabricated
@@ -15,6 +20,9 @@ This document is the source of truth for what SenderStack may claim from DNS.
 - Catalog rules use hostname-boundary matching, not unrestricted substring
   matching, except for authoritative nameserver families whose hostname contains
   a variable token (for example, Amazon Route 53's `awsdns-` names).
+- Website resource rules validate the URL hostname boundary before applying
+  domain/path patterns, so lookalike hosts such as
+  `static.klaviyo.com.attacker.test` are not trusted.
 - Existing detections are not erased when a completed scan has a core DNS error.
 - Shared edge caching is best-effort. A cache permission or storage failure never
   changes a valid resolver answer into a missing DNS record.
@@ -37,6 +45,11 @@ This document is the source of truth for what SenderStack may claim from DNS.
 | HTTPS/SVCB/NAPTR/SOA | Raw structured DNS evidence retained in the report | No vendor claim unless mapped |
 | DNSSEC | DNSKEY, DS, and authenticated-data status | Signed or validated posture |
 | MTA-STS/TLS-RPT/BIMI | Versioned TXT records | Published posture |
+| Script source | External `<script src>` host, path, filename, and query fingerprints | Confirmed embed |
+| Inline script | Pixel and SDK initialization signatures in inline JavaScript | Strong embed |
+| Embedded resource | Initial iframe, image, link, source, form, video, and audio URLs | Confirmed embed |
+| Markup | Product-specific attributes, elements, paths, and generator signatures | Strong page evidence |
+| HTTP metadata | Restricted non-sensitive server/platform response headers | Strong delivery evidence |
 
 ## Known limits
 
@@ -51,6 +64,16 @@ This document is the source of truth for what SenderStack may claim from DNS.
   with a stable public source and should record a review when changed.
 - The supplied clean planning text ends in the middle of the Bazaarvoice CNAME
   row. Its category is treated as `Reviews`; no unseen continuation is assumed.
+- The website specification says there are four layers but ends after documenting
+  two. SenderStack implements the supplied script-source and inline-script
+  layers plus the standard static layers for embedded resources/markup and
+  response metadata.
+- Runtime-only pixels, consent-delayed tags, single-page-app navigation, and
+  scripts injected after JavaScript execution are not visible in the initial
+  HTML scan.
+- Website HTML is limited to 1.5 MB, HTTPS only, and three redirects. Every host
+  is checked against public DNS; IP literals and private, local, documentation,
+  carrier-grade NAT, link-local, and multicast ranges are blocked.
 
 ## Updating mappings
 

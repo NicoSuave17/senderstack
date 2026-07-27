@@ -292,7 +292,7 @@ export async function saveReconResult(
   const saved = inventory.domains.find((domain) => domain.id === domainId);
   if (!saved) {
     throw new Error(
-      "The completed DNS intelligence scan could not be read back from storage.",
+      "The completed domain intelligence scan could not be read back from storage.",
     );
   }
   return saved;

@@ -6,11 +6,13 @@ export type Confidence = "confirmed" | "strong" | "indicative";
 
 export type TechnologyCategory =
   | "A/B testing"
+  | "Advertising"
   | "Analytics"
   | "Authentication"
   | "Blog"
   | "CDN"
   | "Certificate authority"
+  | "CMS"
   | "Cloud & infrastructure"
   | "Collaboration"
   | "Communications"
@@ -44,7 +46,8 @@ export type TechnologyCategory =
   | "Social media"
   | "Status page"
   | "Subscriptions"
-  | "Video";
+  | "Video"
+  | "Web framework";
 
 export type TechnologyEvidence = {
   confidence: Confidence;
@@ -59,8 +62,24 @@ export type TechnologyEvidence = {
     | "MX"
     | "NS"
     | "SRV"
-    | "TXT";
-  signal: "caa" | "cname" | "dkim" | "ip" | "mx" | "ns" | "spf" | "srv" | "txt";
+    | "TXT"
+    | "HTML"
+    | "HTTP";
+  signal:
+    | "caa"
+    | "cname"
+    | "dkim"
+    | "embedded-resource"
+    | "header"
+    | "inline-script"
+    | "ip"
+    | "markup"
+    | "mx"
+    | "ns"
+    | "script-src"
+    | "spf"
+    | "srv"
+    | "txt";
   value: string;
 };
 
@@ -181,6 +200,22 @@ export type ReconCoverage = {
   subdomainsProbed: number;
 };
 
+export type WebsiteScanReport = {
+  bytesRead: number;
+  contentType: string | null;
+  embeddedResourceCount: number;
+  error: string | null;
+  finalUrl: string | null;
+  inlineScriptCount: number;
+  pageTitle: string | null;
+  redirects: string[];
+  requestedUrl: string;
+  scannedAt: string;
+  scriptSourceCount: number;
+  status: "blocked" | "limited" | "scanned" | "unavailable";
+  statusCode: number | null;
+};
+
 export type ReconResult = {
   checkedDomain: string;
   checkedAt: string;
@@ -190,12 +225,13 @@ export type ReconResult = {
   lookupCount: number;
   mailSecurity: MailSecurityReport;
   records: ReconRecords;
-  schemaVersion: 2;
+  schemaVersion: 2 | 3;
   spf: SpfResolution;
   spfPosture: SpfPosture;
   status: ReconStatus;
   technologies: DetectedTechnology[];
   warnings: string[];
+  website?: WebsiteScanReport;
 };
 
 export const RECON_STAGE_IDS = [
@@ -206,6 +242,7 @@ export const RECON_STAGE_IDS = [
   "services-2",
   "services-3",
   "services-4",
+  "website",
 ] as const;
 
 export type ReconStageId = (typeof RECON_STAGE_IDS)[number];
@@ -221,6 +258,7 @@ export type ReconStageResult = {
   stage: ReconStageId;
   technologies: DetectedTechnology[];
   warnings: string[];
+  website: WebsiteScanReport | null;
 };
 
 export type ReconScanSession = {

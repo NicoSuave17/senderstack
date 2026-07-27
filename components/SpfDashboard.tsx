@@ -30,7 +30,8 @@ const STAGE_LABELS: Record<ReconStageId, string> = {
   "services-1": "Probing service aliases",
   "services-2": "Mapping SaaS endpoints",
   "services-3": "Inspecting infrastructure",
-  "services-4": "Finishing service discovery",
+  "services-4": "Finishing DNS discovery",
+  website: "Reading website technologies",
 };
 
 type Notice = {
@@ -138,7 +139,7 @@ export function SpfDashboard() {
         const payload = (await response.json()) as ScanApiResponse;
         if (!response.ok) {
           throw new Error(
-            payload.error ?? "The DNS intelligence scan could not be completed.",
+            payload.error ?? "The domain intelligence scan could not be completed.",
           );
         }
 
@@ -169,7 +170,7 @@ export function SpfDashboard() {
         text:
           error instanceof Error
             ? error.message
-            : "The DNS intelligence scan could not be completed.",
+            : "The domain intelligence scan could not be completed.",
       });
     } finally {
       setCheckingDomain(null);
@@ -186,19 +187,19 @@ export function SpfDashboard() {
           </span>
           <span>SenderStack</span>
         </a>
-        <span className="header-note">DNS technology intelligence</span>
+        <span className="header-note">DNS + website technology intelligence</span>
       </header>
 
       <section className="hero" id="top">
         <div className="hero-copy">
           <p className="eyebrow">
             <span className="eyebrow-dot" aria-hidden="true" />
-            DNS-only domain reconnaissance
+            DNS and website reconnaissance
           </p>
           <h1>Reveal the stack behind any domain.</h1>
           <p className="hero-description">
-            Map email, infrastructure, SaaS aliases, certificate authorities,
-            and security posture from public DNS—without requesting the website.
+            Map email, infrastructure, SaaS aliases, pixels, analytics, ecommerce,
+            and security posture from public DNS and the website&apos;s initial HTML.
           </p>
         </div>
 
@@ -231,14 +232,14 @@ export function SpfDashboard() {
                 disabled={!domainInput.trim() || checkingDomain !== null}
                 type="submit"
               >
-                {checkingDomain ? "Scanning…" : "Scan DNS"}
+                {checkingDomain ? "Scanning…" : "Scan domain"}
                 <span aria-hidden="true">→</span>
               </button>
             </div>
           </form>
           <p className="scanner-hint">
-            Runs seven bounded stages across mail, security, infrastructure, and
-            curated subdomain aliases. Results are saved only after full coverage.
+            Runs eight bounded stages across DNS, mail, security, service aliases,
+            and a safe initial-page technology scan. Results save after full coverage.
           </p>
           {scanProgress ? (
             <div
@@ -331,8 +332,8 @@ export function SpfDashboard() {
             </span>
             <h3>Your domain intelligence starts here.</h3>
             <p>
-              Scan a domain above. Detected technologies, DNS evidence, first-seen
-              dates, and the latest check are stored automatically.
+              Scan a domain above. Detected technologies, pixels, DNS and HTML
+              evidence, first-seen dates, and the latest check are stored automatically.
             </p>
           </div>
         )}
@@ -340,9 +341,9 @@ export function SpfDashboard() {
 
       <footer className="site-footer">
         <p>
-          SenderStack makes DNS queries only. Verification tokens, aliases, and
-          authorizations are strong evidence of configuration, not proof of
-          present-day product activity.
+          SenderStack queries public DNS and fetches one bounded HTTPS page.
+          Verification tokens and embedded scripts are evidence of configuration,
+          not proof of present-day product activity.
         </p>
         <a href="/api/health">System status</a>
       </footer>
@@ -428,7 +429,7 @@ function DomainCard({
           <p className="no-tools">
             {domain.status === "error"
               ? domain.lastError ?? "DNS lookup failed."
-              : "No catalogued technology was identified from DNS."}
+              : "No catalogued technology was identified from DNS or the initial webpage."}
           </p>
         )}
       </div>
@@ -436,7 +437,7 @@ function DomainCard({
       <details className="evidence-drawer">
         <summary>
           <span>
-            View full DNS evidence
+            View full evidence
             <small>
               {domain.lookupCount} DNS{" "}
               {domain.lookupCount === 1 ? "question" : "questions"}
@@ -546,6 +547,19 @@ function PostureStrip({ result }: { result: ReconResult }) {
         tone={mxCount > 0 ? "neutral" : "warn"}
       />
       <PostureItem
+        label="Website"
+        value={result.website?.status ?? "not scanned"}
+        tone={
+          result.website?.status === "scanned"
+            ? "good"
+            : result.website?.status === "limited"
+              ? "warn"
+              : result.website
+                ? "bad"
+                : "neutral"
+        }
+      />
+      <PostureItem
         label="Coverage"
         value={`${result.coverage.completedStages.length}/${result.coverage.requestedStages}`}
         tone="good"
@@ -645,6 +659,41 @@ function DnsRecordEvidence({ result }: { result: ReconResult }) {
           />
         </div>
       </div>
+      {result.website ? (
+        <div className="evidence-block">
+          <h4>Website scan</h4>
+          <div className="dns-record-list">
+            <RecordSummary label="Status" value={result.website.status} />
+            <RecordSummary
+              label="Page"
+              value={result.website.finalUrl ?? result.website.requestedUrl}
+            />
+            <RecordSummary
+              label="HTTP"
+              value={
+                result.website.statusCode === null
+                  ? "No response"
+                  : String(result.website.statusCode)
+              }
+            />
+            <RecordSummary
+              label="Scripts"
+              value={`${result.website.scriptSourceCount} external · ${result.website.inlineScriptCount} inline`}
+            />
+            <RecordSummary
+              label="Embeds"
+              value={String(result.website.embeddedResourceCount)}
+            />
+            <RecordSummary
+              label="Page size"
+              value={`${Math.round(result.website.bytesRead / 1024)} KB`}
+            />
+            {result.website.error ? (
+              <RecordSummary label="Note" value={result.website.error} />
+            ) : null}
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -678,7 +727,7 @@ function isReconResult(value: unknown): value is ReconResult {
     value &&
       typeof value === "object" &&
       "schemaVersion" in value &&
-      value.schemaVersion === 2,
+      (value.schemaVersion === 2 || value.schemaVersion === 3),
   );
 }
 
@@ -720,7 +769,7 @@ function noticeForDomain(domain: DomainInventoryItem): string {
   if (domain.status === "error") {
     return domain.lastError
       ? `${domain.name}: ${domain.lastError}`
-      : `The DNS scan for ${domain.name} failed and was saved.`;
+      : `The domain scan for ${domain.name} failed and was saved.`;
   }
   const count = domain.tools.length;
   return `${count} ${count === 1 ? "technology" : "technologies"} identified for ${domain.name}.`;

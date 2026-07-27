@@ -1,6 +1,10 @@
 import type { DetectedProvider } from "@/lib/spf/catalog";
 import { resolveSpf, type SpfResolution } from "@/lib/spf/resolver";
 import {
+  scanWebsite,
+  type WebsiteScanOptions,
+} from "@/lib/web/scanner";
+import {
   CAA_RULES,
   CNAME_RULES,
   DKIM_SELECTOR_PROVIDERS,
@@ -213,7 +217,10 @@ export const CNAME_SUBDOMAINS = [
 
 const SERVICE_STAGE_SIZE = Math.ceil(CNAME_SUBDOMAINS.length / 4);
 
-export type RunStageOptions = DnsClientOptions;
+export type RunStageOptions = DnsClientOptions & {
+  initialDnsResults?: DnsQueryResult[];
+  websiteOptions?: Omit<WebsiteScanOptions, "initialDnsResults">;
+};
 
 export async function runReconStage(
   domain: string,
@@ -221,6 +228,25 @@ export async function runReconStage(
   options: RunStageOptions = {},
 ): Promise<ReconStageResult> {
   if (stage === "spf") return runSpfStage(domain, options);
+  if (stage === "website") {
+    const outcome = await scanWebsite(domain, {
+      ...options.websiteOptions,
+      initialDnsResults: options.initialDnsResults,
+    });
+    return {
+      dkim: [],
+      domain,
+      foundation: [],
+      lookupCount: outcome.lookupCount,
+      mailRecords: [],
+      serviceRecords: [],
+      spf: null,
+      stage,
+      technologies: outcome.technologies,
+      warnings: outcome.warnings,
+      website: outcome.report,
+    };
+  }
 
   const client = new DnsClient(options);
   if (stage === "foundation") {
@@ -240,6 +266,7 @@ export async function runReconStage(
       stage,
       technologies: detectFoundationTechnologies(domain, foundation),
       warnings: [...client.warnings],
+      website: null,
     };
   }
 
@@ -281,6 +308,7 @@ export async function runReconStage(
       stage,
       technologies: detectMailTechnologies(mailRecords, dkim),
       warnings: [...client.warnings],
+      website: null,
     };
   }
 
@@ -305,6 +333,7 @@ export async function runReconStage(
     stage,
     technologies: detectCnameTechnologies(serviceRecords),
     warnings: [...client.warnings],
+    website: null,
   };
 }
 
@@ -325,6 +354,7 @@ export function assembleReconResult(
   const serviceRecords = stages.flatMap((stage) => stage.serviceRecords);
   const spf = stageResults.spf?.spf as SpfResolution;
   const dkim = stageResults.mail?.dkim ?? [];
+  const website = stageResults.website?.website ?? undefined;
   const warnings = new Set(stages.flatMap((stage) => stage.warnings));
   for (const warning of spf.warnings) warnings.add(warning);
   if (spf.error) warnings.add(spf.error);
@@ -421,7 +451,7 @@ export function assembleReconResult(
       probedCnames: serviceRecords,
       srv: mailRecords.filter((query) => query.type === "SRV"),
     },
-    schemaVersion: 2,
+    schemaVersion: 3,
     spf,
     spfPosture,
     status: criticalFailure
@@ -431,6 +461,7 @@ export function assembleReconResult(
         : "healthy",
     technologies,
     warnings: [...warnings],
+    website,
   };
 }
 
@@ -653,6 +684,7 @@ function runSpfStage(
     stage: "spf",
     technologies: spf.providers.map(providerToTechnology),
     warnings: [],
+    website: null,
   }));
 }
 

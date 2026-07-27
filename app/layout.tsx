@@ -23,29 +23,29 @@ export async function generateMetadata(): Promise<Metadata> {
     requestHeaders.get("x-forwarded-proto") ??
     (host.startsWith("localhost") ? "http" : "https");
   const origin = `${protocol}://${host}`;
-  const socialImage = new URL("/og.png", origin).toString();
+  const socialImage = new URL("/og-domain-intelligence.png", origin).toString();
 
   return {
     metadataBase: new URL(origin),
     title: {
-      default: "SenderStack — DNS Technology Intelligence",
+      default: "SenderStack — Domain Technology Intelligence",
       template: "%s · SenderStack",
     },
     description:
-      "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS and keep a dated evidence inventory.",
+      "Identify a domain's email, infrastructure, SaaS, pixels, analytics, ecommerce, and security stack from public DNS and initial website HTML.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       description:
-        "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS.",
+        "Identify technologies, pixels, email providers, infrastructure, and security posture from DNS and initial website HTML.",
       images: [
         {
-          alt: "SenderStack maps a domain to technologies found in public DNS.",
-          height: 941,
+          alt: "SenderStack maps a domain to technologies found in DNS and website HTML.",
+          height: 909,
           url: socialImage,
-          width: 1672,
+          width: 1731,
         },
       ],
       title: "SenderStack — Reveal the stack behind any domain",
@@ -54,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
     twitter: {
       card: "summary_large_image",
       description:
-        "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS.",
+        "Identify technologies, pixels, email providers, infrastructure, and security posture from DNS and initial website HTML.",
       images: [socialImage],
       title: "SenderStack — Reveal the stack behind any domain",
     },

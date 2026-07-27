@@ -15,7 +15,7 @@ test("production bundle contains the SenderStack product shell", async () => {
   const bundle = await readFile(new URL(dashboardAsset, assetDirectory), "utf8");
   assert.match(bundle, /Reveal the stack behind any domain\./);
   assert.match(bundle, /Domain inventory/);
-  assert.match(bundle, /Scan DNS/);
+  assert.match(bundle, /Scan domain/);
   assert.doesNotMatch(bundle, /codex-preview|Your site is taking shape/i);
 });
 
@@ -24,9 +24,9 @@ test("production bundle includes health and metadata routes", async () => {
     new URL("dist/server/index.js", projectRoot),
     "utf8",
   );
-  assert.match(serverBundle, /SenderStack — DNS Technology Intelligence/);
+  assert.match(serverBundle, /SenderStack — Domain Technology Intelligence/);
   assert.match(serverBundle, /database:\s*"connected"/);
-  assert.match(serverBundle, /service:\s*"dns-intelligence"/);
+  assert.match(serverBundle, /service:\s*"domain-intelligence"/);
   assert.match(serverBundle, /x-forwarded-host/);
 });
 
@@ -38,9 +38,9 @@ test("removes starter-only assets and packages the social image", async () => {
   ]);
 
   assert.match(page, /SpfDashboard/);
-  assert.match(layout, /og\.png/);
+  assert.match(layout, /og-domain-intelligence\.png/);
   assert.doesNotMatch(packageJson, /react-loading-skeleton/);
   await assert.rejects(access(new URL("app/_sites-preview", projectRoot)));
-  await access(new URL("public/og.png", projectRoot));
-  await access(new URL("dist/client/og.png", projectRoot));
+  await access(new URL("public/og-domain-intelligence.png", projectRoot));
+  await access(new URL("dist/client/og-domain-intelligence.png", projectRoot));
 });

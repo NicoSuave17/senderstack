@@ -1,7 +1,7 @@
 # SenderStack
 
 SenderStack takes a public domain and builds a dated, evidence-backed technology
-inventory using DNS only. It never requests the target website.
+inventory using public DNS plus a bounded fetch of the website's initial HTML.
 
 The scanner covers:
 
@@ -12,7 +12,11 @@ The scanner covers:
 - A/AAAA network ranges, HTTPS/SVCB, NAPTR, and common SRV services;
 - TXT ownership-verification fingerprints; and
 - 100+ curated subdomain CNAME probes across hosting, support, analytics,
-  ecommerce, collaboration, recruiting, documentation, and communications.
+  ecommerce, collaboration, recruiting, documentation, and communications;
+- external script sources and inline pixel/SDK initialization signatures;
+- iframe, image, form, stylesheet, and other embedded-resource URLs; and
+- product-specific markup plus a restricted set of non-sensitive response
+  headers.
 
 Every domain retains its original `added_at`, latest `last_checked_at`, immutable
 scan history, active technologies, evidence, and per-technology
@@ -36,7 +40,8 @@ npm test
 ```
 
 The suite covers input normalization, DNS JSON decoding, SPF parsing and
-recursion, loop and lookup-limit handling, staged reconnaissance, false-positive
+recursion, loop and lookup-limit handling, staged reconnaissance, website
+fingerprints, private-network blocking, bounded redirects, false-positive
 rejection, DMARC/DKIM/DNSSEC assembly, the production build, and rendered
 product metadata.
 
@@ -46,13 +51,14 @@ Run `npm run types` after changing Cloudflare bindings. The dedicated
 ## Why scans are staged
 
 A comprehensive scan needs more DNS questions than a Cloudflare Workers Free
-invocation's 50 external-subrequest limit. One UI action therefore runs seven
+invocation's 50 external-subrequest limit. One UI action therefore runs eight
 ordered API requests:
 
 1. core/root DNS;
 2. recursive SPF;
-3. mail and transport security; and
-4. four bounded CNAME-probe groups.
+3. mail and transport security;
+4. four bounded CNAME-probe groups; and
+5. one bounded public-website HTML scan.
 
 Partial results are stored in `recon_scans`. A domain's durable inventory and
 check history are updated only after every stage completes. Each stage is
@@ -81,7 +87,7 @@ request with all three domain/session fields:
 ```
 
 Continue until `complete` is `true`. The final response includes the saved
-domain inventory item and the full schema-version-2 reconnaissance report.
+domain inventory item and the full schema-version-3 reconnaissance report.
 `GET /api/recon?scanId=...` returns session status and the final structured
 result when complete.
 
@@ -100,15 +106,18 @@ migrations under `drizzle/`.
 
 Each detection includes:
 
-- signal (`mx`, `spf`, `txt`, `cname`, `ns`, `caa`, `ip`, `dkim`, or `srv`);
+- signal (`mx`, `spf`, `txt`, `cname`, `ns`, `caa`, `ip`, `dkim`, `srv`,
+  `script-src`, `inline-script`, `embedded-resource`, `markup`, or `header`);
 - record type and exact query;
 - matched fingerprint and public DNS value;
 - a plain-language meaning; and
 - confidence (`confirmed`, `strong`, or `indicative`).
 
 Verification records show that a domain was configured with a service at some
-point; they do not prove present-day activity. A shared CDN IP range identifies
-the network serving the DNS address, not the origin host. See
+point; they do not prove present-day activity. The website stage analyzes only
+the initial HTML response: scripts or pixels created later by executing
+JavaScript are outside its coverage. A shared CDN IP range identifies the
+network serving the DNS address, not the origin host. See
 [`docs/detection-coverage.md`](docs/detection-coverage.md) for the catalog policy
 and known limits.
 

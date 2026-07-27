@@ -2,6 +2,7 @@ import { ensureSchema, getD1 } from "@/db";
 import type {
   DetectedTechnology,
   DnsQueryResult,
+  DomainChangeHistoryRecord,
   PassiveDnsHistoryRecord,
   ReconStageResult,
   RelatedDomainCorrelation,
@@ -47,6 +48,14 @@ type TechnologyRow = {
   source: string;
   technology_id: string;
   technology_name: string;
+};
+
+type DomainChangeRow = {
+  change_type: DomainChangeHistoryRecord["changeType"];
+  current_check_id: string;
+  description: string;
+  detected_at: number;
+  previous_check_id: string | null;
 };
 
 type PassiveDnsInsert = {
@@ -398,10 +407,39 @@ export async function technologyHistory(
   }));
 }
 
+export async function domainChangeHistory(
+  domain: string,
+): Promise<DomainChangeHistoryRecord[]> {
+  await ensureSchema();
+  const rows = await getD1()
+    .prepare(
+      `
+        SELECT
+          dc.change_type, dc.description, dc.detected_at,
+          dc.previous_check_id, dc.current_check_id
+        FROM domain_changes dc
+        INNER JOIN domains d ON d.id = dc.domain_id
+        WHERE d.name = ?1
+        ORDER BY dc.detected_at DESC
+        LIMIT ?2
+      `,
+    )
+    .bind(normalizeHostname(domain), MAX_HISTORY_ROWS)
+    .all<DomainChangeRow>();
+  return rows.results.map((row) => ({
+    changeType: row.change_type,
+    currentCheckId: row.current_check_id,
+    description: row.description,
+    detectedAt: toIso(row.detected_at),
+    previousCheckId: row.previous_check_id,
+  }));
+}
+
 export async function historySnapshot(
   domain: string,
   stages: ReconStageResult[],
 ): Promise<{
+  changeHistory: DomainChangeHistoryRecord[];
   passiveDns: PassiveDnsHistoryRecord[];
   relatedDomains: RelatedDomainCorrelation[];
   subdomainHistory: SubdomainHistoryRecord[];
@@ -433,12 +471,14 @@ export async function historySnapshot(
     (technology) => technology.id,
   );
 
-  const [passive, subdomains, storedTechnology, related] = await Promise.all([
-    passiveDnsForDomain(domain),
-    subdomainsForDomain(domain),
-    technologyHistory(domain),
-    relatedDomainsForIds(domain, analyticsIds),
-  ]);
+  const [changeHistory, passive, subdomains, storedTechnology, related] =
+    await Promise.all([
+      domainChangeHistory(domain),
+      passiveDnsForDomain(domain),
+      subdomainsForDomain(domain),
+      technologyHistory(domain),
+      relatedDomainsForIds(domain, analyticsIds),
+    ]);
   const now = new Date().toISOString();
   const technologyById = new Map(
     storedTechnology.map((record) => [record.technologyId, record]),
@@ -457,6 +497,7 @@ export async function historySnapshot(
   }
 
   return {
+    changeHistory,
     passiveDns: passive.map((record) => ({
       ...record,
       currentlyPresent: currentDnsKeys.has(

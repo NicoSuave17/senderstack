@@ -6,6 +6,11 @@ import {
   TECHNOLOGY_CATEGORIES,
   type TechnologyCategory,
 } from "@/lib/recon/types";
+import {
+  requireLearningAdmin,
+  webAccessError,
+} from "@/lib/auth/web";
+import { AuthenticationError } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +18,7 @@ const MAX_BODY_BYTES = 4_096;
 
 export async function GET(request: Request): Promise<Response> {
   try {
+    await requireLearningAdmin(request);
     const requested = Number(
       new URL(request.url).searchParams.get("limit") ?? "100",
     );
@@ -24,6 +30,9 @@ export async function GET(request: Request): Promise<Response> {
       { headers: { "cache-control": "no-store" } },
     );
   } catch (error) {
+    if (error instanceof AuthenticationError) {
+      return webAccessError(error);
+    }
     console.error(
       JSON.stringify({
         event: "learning_queue_read_failed",
@@ -43,6 +52,7 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "Request body is too large." }, { status: 413 });
   }
   try {
+    await requireLearningAdmin(request, { mutation: true });
     const body = await request.text();
     if (body.length > MAX_BODY_BYTES) {
       return Response.json(
@@ -105,6 +115,9 @@ export async function POST(request: Request): Promise<Response> {
       { headers: { "cache-control": "no-store" } },
     );
   } catch (error) {
+    if (error instanceof AuthenticationError) {
+      return webAccessError(error);
+    }
     const message = errorMessage(error);
     const isInputError =
       error instanceof SyntaxError ||

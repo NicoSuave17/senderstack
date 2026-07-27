@@ -93,8 +93,104 @@ async function initializeSchema(): Promise<void> {
         status TEXT NOT NULL DEFAULT 'running',
         stage_results_json TEXT NOT NULL DEFAULT '{}',
         result_json TEXT,
+        user_id TEXT,
+        api_key_id TEXT,
+        requested_via TEXT NOT NULL DEFAULT 'web',
         started_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS recon_scan_stages (
+        scan_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        completed_at INTEGER NOT NULL,
+        PRIMARY KEY (scan_id, stage),
+        FOREIGN KEY (scan_id) REFERENCES recon_scans(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY NOT NULL,
+        github_user_id TEXT NOT NULL UNIQUE,
+        github_login TEXT NOT NULL,
+        email TEXT,
+        name TEXT,
+        avatar_url TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_login_at INTEGER NOT NULL
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS oauth_login_attempts (
+        state_hash TEXT PRIMARY KEY NOT NULL,
+        code_verifier TEXT NOT NULL,
+        redirect_to TEXT NOT NULL DEFAULT '/account',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        revoked_at INTEGER,
+        user_agent TEXT,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS api_keys (
+        id TEXT PRIMARY KEY NOT NULL,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        key_prefix TEXT NOT NULL UNIQUE,
+        secret_hash TEXT NOT NULL,
+        scopes_json TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER,
+        last_used_at INTEGER,
+        revoked_at INTEGER,
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS api_usage_daily (
+        api_key_id TEXT NOT NULL,
+        usage_date TEXT NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        scan_count INTEGER NOT NULL DEFAULT 0,
+        last_request_at INTEGER NOT NULL,
+        PRIMARY KEY (api_key_id, usage_date),
+        FOREIGN KEY (api_key_id) REFERENCES api_keys(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS api_rate_windows (
+        api_key_id TEXT NOT NULL,
+        window_started_at INTEGER NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        scan_count INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (api_key_id, window_started_at),
+        FOREIGN KEY (api_key_id) REFERENCES api_keys(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS user_domains (
+        user_id TEXT NOT NULL,
+        domain_id TEXT NOT NULL,
+        first_requested_at INTEGER NOT NULL,
+        last_requested_at INTEGER NOT NULL,
+        PRIMARY KEY (user_id, domain_id),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
       )
     `),
     d1.prepare(`
@@ -259,6 +355,30 @@ async function initializeSchema(): Promise<void> {
       "CREATE INDEX IF NOT EXISTS recon_scans_updated_idx ON recon_scans(updated_at)",
     ),
     d1.prepare(
+      "CREATE INDEX IF NOT EXISTS recon_scan_stages_scan_completed_idx ON recon_scan_stages(scan_id, completed_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS users_github_login_idx ON users(github_login)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS oauth_login_attempts_expires_idx ON oauth_login_attempts(expires_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS user_sessions_user_expires_idx ON user_sessions(user_id, expires_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS api_keys_user_created_idx ON api_keys(user_id, created_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS api_usage_daily_date_idx ON api_usage_daily(usage_date)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS api_rate_windows_started_idx ON api_rate_windows(window_started_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS user_domains_domain_idx ON user_domains(domain_id)",
+    ),
+    d1.prepare(
       "CREATE INDEX IF NOT EXISTS ct_subdomains_domain_source_idx ON ct_subdomains(domain_id, source)",
     ),
     d1.prepare(
@@ -312,20 +432,122 @@ async function initializeSchema(): Promise<void> {
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS tech_detections_domain_idx ON tech_detections(domain)",
     ),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS email_lookups (
+        id TEXT PRIMARY KEY NOT NULL,
+        email TEXT NOT NULL,
+        email_domain TEXT NOT NULL,
+        provider_type TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        result_json TEXT,
+        started_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        user_id TEXT,
+        api_key_id TEXT,
+        requested_via TEXT NOT NULL DEFAULT 'web'
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS email_lookup_stages (
+        email_lookup_id TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        completed_at INTEGER NOT NULL,
+        PRIMARY KEY (email_lookup_id, stage),
+        FOREIGN KEY (email_lookup_id) REFERENCES email_lookups(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS email_breach_records (
+        id TEXT PRIMARY KEY NOT NULL,
+        email_lookup_id TEXT NOT NULL,
+        breach_name TEXT NOT NULL,
+        breach_date TEXT,
+        data_classes_json TEXT NOT NULL DEFAULT '[]',
+        source TEXT NOT NULL,
+        description TEXT,
+        verified INTEGER NOT NULL DEFAULT 0,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        UNIQUE (email_lookup_id, breach_name, source),
+        FOREIGN KEY (email_lookup_id) REFERENCES email_lookups(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS email_account_enum (
+        id TEXT PRIMARY KEY NOT NULL,
+        email TEXT NOT NULL,
+        service_name TEXT NOT NULL,
+        service_domain TEXT NOT NULL,
+        account_exists INTEGER NOT NULL,
+        detection_method TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        recovery_email TEXT,
+        recovery_phone TEXT,
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        ttl_expires INTEGER NOT NULL,
+        UNIQUE (email, service_domain)
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS email_google_profiles (
+        id TEXT PRIMARY KEY NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        gaia_id TEXT,
+        display_name TEXT,
+        profile_photo_url TEXT,
+        account_type TEXT NOT NULL,
+        workspace_domain TEXT,
+        services_json TEXT NOT NULL DEFAULT '[]',
+        youtube_channel_url TEXT,
+        maps_reviews_public INTEGER,
+        maps_reviews_count INTEGER,
+        calendar_public INTEGER,
+        calendar_exposure_level TEXT,
+        last_profile_edit TEXT,
+        other_usernames_json TEXT NOT NULL DEFAULT '[]',
+        first_seen INTEGER NOT NULL,
+        last_seen INTEGER NOT NULL,
+        ttl_expires INTEGER NOT NULL
+      )
+    `),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_lookups_updated_idx ON email_lookups(updated_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_lookups_email_updated_idx ON email_lookups(email, updated_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_lookup_stages_lookup_completed_idx ON email_lookup_stages(email_lookup_id, completed_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_breach_lookup_idx ON email_breach_records(email_lookup_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_account_enum_email_idx ON email_account_enum(email)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_account_enum_ttl_idx ON email_account_enum(ttl_expires)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_google_profiles_gaia_idx ON email_google_profiles(gaia_id)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS email_google_profiles_ttl_idx ON email_google_profiles(ttl_expires)",
+    ),
   ]);
 
   const toolColumns = await d1
     .prepare("PRAGMA table_info(tools)")
     .all<{ name: string }>();
   if (!toolColumns.results.some((column) => column.name === "has_login")) {
-    await d1
-      .prepare("ALTER TABLE tools ADD COLUMN has_login INTEGER")
-      .run();
+    await d1.prepare("ALTER TABLE tools ADD COLUMN has_login INTEGER").run();
   }
   if (!toolColumns.results.some((column) => column.name === "severity")) {
-    await d1
-      .prepare("ALTER TABLE tools ADD COLUMN severity TEXT")
-      .run();
+    await d1.prepare("ALTER TABLE tools ADD COLUMN severity TEXT").run();
   }
 
   const fingerprintColumns = await d1
@@ -344,7 +566,26 @@ async function initializeSchema(): Promise<void> {
       continue;
     }
     await d1
-      .prepare(`ALTER TABLE fingerprint_observations ADD COLUMN ${name} ${type}`)
+      .prepare(
+        `ALTER TABLE fingerprint_observations ADD COLUMN ${name} ${type}`,
+      )
+      .run();
+  }
+
+  const reconScanColumns = await d1
+    .prepare("PRAGMA table_info(recon_scans)")
+    .all<{ name: string }>();
+  const reconScanAdditions = [
+    ["user_id", "TEXT"],
+    ["api_key_id", "TEXT"],
+    ["requested_via", "TEXT NOT NULL DEFAULT 'web'"],
+  ] as const;
+  for (const [name, type] of reconScanAdditions) {
+    if (reconScanColumns.results.some((column) => column.name === name)) {
+      continue;
+    }
+    await d1
+      .prepare(`ALTER TABLE recon_scans ADD COLUMN ${name} ${type}`)
       .run();
   }
 }

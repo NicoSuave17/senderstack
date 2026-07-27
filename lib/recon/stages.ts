@@ -230,6 +230,7 @@ export type RunStageOptions = DnsClientOptions & {
   ) => Promise<
     Pick<
       PublicIntelligence,
+      | "changeHistory"
       | "passiveDns"
       | "relatedDomains"
       | "subdomainHistory"
@@ -601,7 +602,7 @@ export function assembleReconResult(
       probedCnames: serviceRecords,
       srv: mailRecords.filter((query) => query.type === "SRV"),
     },
-    schemaVersion: 5,
+    schemaVersion: 6,
     securityPosture: synthesized.securityPosture,
     spf,
     spfPosture,

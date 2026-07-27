@@ -1,10 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type {
-  DomainInventoryItem,
-  InventoryResponse,
-} from "@/lib/inventory";
+import type { DomainInventoryItem, InventoryResponse } from "@/lib/inventory";
 import type { LearningCandidate } from "@/lib/learning";
 import type { ReconResult, ReconStageId } from "@/lib/recon/types";
 import { TECHNOLOGY_CATEGORIES } from "@/lib/recon/types";
@@ -13,8 +10,10 @@ import {
   DomainIntelligence,
   InventoryExportButton,
 } from "@/components/DomainIntelligence";
+import { EmailReconPanel } from "@/components/EmailReconPanel";
 
 const EMPTY_INVENTORY: InventoryResponse = {
+  canReviewLearning: false,
   domains: [],
   summary: {
     domainCount: 0,
@@ -37,13 +36,29 @@ type ScanProgress = {
 
 type ScanApiResponse = {
   complete: boolean;
+  completedStages: ReconStageId[];
   domain: DomainInventoryItem | null;
   error?: string;
   nextStage: ReconStageId | null;
   progress: number;
+  readyStages: ReconStageId[];
   scanId: string;
   stage: ReconStageId | null;
+  status: "complete" | "failed" | "finalizing" | "running";
 };
+
+type ScanStatusResponse = {
+  completedStages: ReconStageId[];
+  domain: string;
+  error?: string;
+  progress: number;
+  readyStages: ReconStageId[];
+  result: ReconResult | null;
+  scanId: string;
+  status: "complete" | "failed" | "finalizing" | "running";
+};
+
+const MAX_PARALLEL_SCAN_STAGES = 4;
 
 export function SpfDashboard() {
   const [inventory, setInventory] =
@@ -54,11 +69,7 @@ export function SpfDashboard() {
   const [checkingDomain, setCheckingDomain] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
-
-  const refreshInventory = useCallback(async () => {
-    const nextInventory = await fetchInventory();
-    setInventory(nextInventory);
-  }, []);
+  const [scanMode, setScanMode] = useState<"domain" | "email">("domain");
 
   useEffect(() => {
     let cancelled = false;
@@ -108,48 +119,60 @@ export function SpfDashboard() {
     setCheckingDomain(submitted);
     setScanProgress({ percent: 2, stage: "foundation" });
     try {
-      let scanId: string | undefined;
-      let stage: ReconStageId | undefined = "foundation";
       let checked: DomainInventoryItem | null = null;
+      const first = await runScanStage(submitted, undefined, "foundation");
+      const scanId = first.scanId;
+      checked = first.domain;
+      let status = await fetchScanStatus(scanId);
 
-      while (stage) {
-        const activeStage = stage;
-        setScanProgress((current) => ({
-          percent: current?.percent ?? 2,
-          stage: activeStage,
-        }));
-        const response = await fetch("/api/domains", {
-          body: JSON.stringify({
-            domain: submitted,
-            scanId,
-            stage: activeStage,
-          }),
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        });
-        const payload = (await response.json()) as ScanApiResponse;
-        if (!response.ok) {
-          throw new Error(
-            payload.error ?? "The domain intelligence scan could not be completed.",
-          );
+      while (status.status !== "complete") {
+        if (status.status === "failed") {
+          throw new Error("The domain intelligence scan failed.");
+        }
+        if (status.readyStages.length === 0) {
+          await pause(150);
+          status = await fetchScanStatus(scanId);
+          continue;
         }
 
-        scanId = payload.scanId;
-        checked = payload.domain;
-        if (payload.nextStage) {
+        const results = await mapScanStages(
+          status.readyStages,
+          MAX_PARALLEL_SCAN_STAGES,
+          async (activeStage) => {
+            setScanProgress({
+              percent: status.progress,
+              stage: activeStage,
+            });
+            return runScanStage(submitted, scanId, activeStage);
+          },
+        );
+        for (const result of results) {
+          if (result.domain) checked = result.domain;
+        }
+        status = await fetchScanStatus(scanId);
+        const nextStage = status.readyStages[0];
+        if (nextStage) {
           setScanProgress({
-            percent: payload.progress,
-            stage: payload.nextStage,
+            percent: status.progress,
+            stage: nextStage,
           });
         }
-        stage = payload.nextStage ?? undefined;
       }
 
+      const nextInventory = await fetchInventory();
+      setInventory(nextInventory);
+      const completedDomain =
+        status.result?.checkedDomain ??
+        checked?.name ??
+        submitted.toLowerCase();
+      checked =
+        nextInventory.domains.find(
+          (domain) => domain.name === completedDomain,
+        ) ?? checked;
       if (!checked) {
         throw new Error("The completed scan was not returned from storage.");
       }
 
-      await refreshInventory();
       setDomainInput("");
       setNotice({
         kind: checked.status === "error" ? "error" : "success",
@@ -178,7 +201,10 @@ export function SpfDashboard() {
           </span>
           <span>SenderStack</span>
         </a>
-        <span className="header-note">Zero-cost public domain intelligence</span>
+        <div className="header-actions">
+          <a href="/docs">API docs</a>
+          <a href="/account">Developer account</a>
+        </div>
       </header>
 
       <section className="hero" id="top">
@@ -195,69 +221,98 @@ export function SpfDashboard() {
         </div>
 
         <div className="scanner-panel">
-          <form
-            className="scanner-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void checkDomain(domainInput);
-            }}
-            suppressHydrationWarning
-          >
-            <label htmlFor="domain">Domain, URL, or work email</label>
-            <div className="scanner-control">
-              <span className="prompt-mark" aria-hidden="true">
-                ↳
-              </span>
-              <input
-                autoCapitalize="none"
-                autoComplete="url"
-                id="domain"
-                name="domain"
-                onChange={(event) => setDomainInput(event.target.value)}
-                placeholder="acme.com"
-                spellCheck={false}
+          <div className="scanner-tabs" role="tablist">
+            <button
+              aria-selected={scanMode === "domain"}
+              className={scanMode === "domain" ? "tab tab-active" : "tab"}
+              onClick={() => setScanMode("domain")}
+              role="tab"
+              type="button"
+            >
+              Domain scan
+            </button>
+            <button
+              aria-selected={scanMode === "email"}
+              className={scanMode === "email" ? "tab tab-active" : "tab"}
+              onClick={() => setScanMode("email")}
+              role="tab"
+              type="button"
+            >
+              Email lookup
+            </button>
+          </div>
+          {scanMode === "email" ? (
+            <EmailReconPanel />
+          ) : (
+            <>
+              <form
+                className="scanner-form"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void checkDomain(domainInput);
+                }}
                 suppressHydrationWarning
-                value={domainInput}
-              />
-              <button
-                disabled={!domainInput.trim() || checkingDomain !== null}
-                type="submit"
               >
-                {checkingDomain ? "Scanning…" : "Scan domain"}
-                <span aria-hidden="true">→</span>
-              </button>
-            </div>
-          </form>
-          <p className="scanner-hint">
-            Runs bounded, resumable public-record stages with no paid data providers.
-            Unknown fingerprints enter a learning queue instead of becoming guesses.
-          </p>
-          {scanProgress ? (
-            <div
-              className="scan-progress"
-              aria-label={`Scan ${scanProgress.percent}% complete`}
-              role="status"
-            >
-              <div>
-                <span>{stageLabel(scanProgress.stage)}</span>
-                <strong>{scanProgress.percent}%</strong>
-              </div>
-              <span className="progress-track" aria-hidden="true">
-                <span style={{ width: `${Math.max(4, scanProgress.percent)}%` }} />
-              </span>
-            </div>
-          ) : null}
-          {notice ? (
-            <div
-              className={`notice notice-${notice.kind}`}
-              role={notice.kind === "error" ? "alert" : "status"}
-            >
-              <span aria-hidden="true">
-                {notice.kind === "success" ? "✓" : "!"}
-              </span>
-              {notice.text}
-            </div>
-          ) : null}
+                <label htmlFor="domain">Domain, URL, or work email</label>
+                <div className="scanner-control">
+                  <span className="prompt-mark" aria-hidden="true">
+                    ↳
+                  </span>
+                  <input
+                    autoCapitalize="none"
+                    autoComplete="url"
+                    id="domain"
+                    name="domain"
+                    onChange={(event) => setDomainInput(event.target.value)}
+                    placeholder="acme.com"
+                    spellCheck={false}
+                    suppressHydrationWarning
+                    value={domainInput}
+                  />
+                  <button
+                    disabled={!domainInput.trim() || checkingDomain !== null}
+                    type="submit"
+                  >
+                    {checkingDomain ? "Scanning…" : "Scan domain"}
+                    <span aria-hidden="true">→</span>
+                  </button>
+                </div>
+              </form>
+              <p className="scanner-hint">
+                Runs bounded, resumable public-record stages with no paid data
+                providers. Unknown fingerprints enter a learning queue instead
+                of becoming guesses.
+              </p>
+              {scanProgress ? (
+                <div
+                  className="scan-progress"
+                  aria-label={`Scan ${scanProgress.percent}% complete`}
+                  role="status"
+                >
+                  <div>
+                    <span>{stageLabel(scanProgress.stage)}</span>
+                    <strong>{scanProgress.percent}%</strong>
+                  </div>
+                  <span className="progress-track" aria-hidden="true">
+                    <span
+                      style={{ width: `${Math.max(4, scanProgress.percent)}%` }}
+                    />
+                  </span>
+                </div>
+              ) : null}
+              {notice ? (
+                <div
+                  className={`notice notice-${notice.kind}`}
+                  role={notice.kind === "error" ? "alert" : "status"}
+                >
+                  <span aria-hidden="true">
+                    {notice.kind === "success" ? "✓" : "!"}
+                  </span>
+                  {notice.text}
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
       </section>
 
@@ -329,21 +384,24 @@ export function SpfDashboard() {
             <h3>Your domain intelligence starts here.</h3>
             <p>
               Scan a domain above. Detected technologies, pixels, DNS and HTML
-              evidence, first-seen dates, and the latest check are stored automatically.
+              evidence, first-seen dates, and the latest check are stored
+              automatically.
             </p>
           </div>
         )}
       </section>
 
-      <LearningQueue
-        expectedCount={inventory.summary.learningCandidateCount}
-      />
+      {inventory.canReviewLearning ? (
+        <LearningQueue
+          expectedCount={inventory.summary.learningCandidateCount}
+        />
+      ) : null}
 
       <footer className="site-footer">
         <p>
           SenderStack uses free public DNS, web, certificate, registration,
-          routing, archive, package, and vulnerability sources. Every claim retains
-          its evidence; unknown signals are stored for catalog learning.
+          routing, archive, package, and vulnerability sources. Every claim
+          retains its evidence; unknown signals are stored for catalog learning.
         </p>
         <a href="/api/health">System status</a>
       </footer>
@@ -355,9 +413,9 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
   const [candidates, setCandidates] = useState<LearningCandidate[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [providerName, setProviderName] = useState("");
-  const [category, setCategory] = useState<(typeof TECHNOLOGY_CATEGORIES)[number]>(
-    "Cloud & infrastructure",
-  );
+  const [category, setCategory] = useState<
+    (typeof TECHNOLOGY_CATEGORIES)[number]
+  >("Cloud & infrastructure");
   const [description, setDescription] = useState("");
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -430,7 +488,9 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
         error?: string;
       };
       if (!response.ok) {
-        throw new Error(payload.error ?? "The learning review could not be saved.");
+        throw new Error(
+          payload.error ?? "The learning review could not be saved.",
+        );
       }
       setSelectedId(null);
       setProviderName("");
@@ -465,8 +525,8 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
       </div>
       <p className="learning-intro">
         SenderStack groups unknown DNS, script, and cookie fingerprints across
-        domains. Approve a rule only after verifying the provider; approved rules
-        are applied automatically on future scans.
+        domains. Approve a rule only after verifying the provider; approved
+        rules are applied automatically on future scans.
       </p>
       {observed.length > 0 ? (
         <div className="learning-layout">
@@ -521,7 +581,8 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
                 <select
                   onChange={(event) =>
                     setCategory(
-                      event.target.value as (typeof TECHNOLOGY_CATEGORIES)[number],
+                      event.target
+                        .value as (typeof TECHNOLOGY_CATEGORIES)[number],
                     )
                   }
                   value={category}
@@ -569,7 +630,11 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
             : "Run a full scan to begin accumulating uncatalogued fingerprints."}
         </div>
       )}
-      {message ? <p className="learning-message" role="status">{message}</p> : null}
+      {message ? (
+        <p className="learning-message" role="status">
+          {message}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -585,6 +650,66 @@ async function fetchInventory(): Promise<InventoryResponse> {
   return payload;
 }
 
+async function runScanStage(
+  domain: string,
+  scanId: string | undefined,
+  stage: ReconStageId,
+): Promise<ScanApiResponse> {
+  const response = await fetch("/api/domains", {
+    body: JSON.stringify({ domain, scanId, stage }),
+    headers: { "content-type": "application/json" },
+    method: "POST",
+  });
+  const payload = (await response.json()) as ScanApiResponse;
+  if (!response.ok) {
+    throw new Error(
+      payload.error ?? "The domain intelligence scan could not be completed.",
+    );
+  }
+  return payload;
+}
+
+async function fetchScanStatus(scanId: string): Promise<ScanStatusResponse> {
+  const response = await fetch(
+    `/api/recon?scanId=${encodeURIComponent(scanId)}`,
+    { cache: "no-store" },
+  );
+  const payload = (await response.json()) as ScanStatusResponse;
+  if (!response.ok) {
+    throw new Error(payload.error ?? "The scan status could not be retrieved.");
+  }
+  return payload;
+}
+
+async function mapScanStages<T>(
+  stages: readonly ReconStageId[],
+  concurrency: number,
+  mapper: (stage: ReconStageId) => Promise<T>,
+): Promise<T[]> {
+  const results = new Array<T>(stages.length);
+  let nextIndex = 0;
+
+  async function worker(): Promise<void> {
+    while (nextIndex < stages.length) {
+      const index = nextIndex;
+      nextIndex += 1;
+      results[index] = await mapper(stages[index]);
+    }
+  }
+
+  await Promise.all(
+    Array.from(
+      { length: Math.min(Math.max(1, concurrency), stages.length) },
+      () => worker(),
+    ),
+  );
+  return results;
+}
+
+function pause(durationMs: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, durationMs));
+}
+
 function DomainCard({
   checking,
   domain,
@@ -594,20 +719,21 @@ function DomainCard({
   domain: DomainInventoryItem;
   onRecheck: () => void;
 }) {
-  const recon = isReconResult(domain.latestResult)
-    ? domain.latestResult
-    : null;
-  const spf = recon?.spf ?? (
-    domain.latestResult && !isReconResult(domain.latestResult)
+  const recon = isReconResult(domain.latestResult) ? domain.latestResult : null;
+  const spf =
+    recon?.spf ??
+    (domain.latestResult && !isReconResult(domain.latestResult)
       ? domain.latestResult
-      : null
-  );
+      : null);
 
   return (
     <article className="domain-card" data-domain={domain.name}>
       <div className="domain-card-main">
         <div className="domain-identity">
-          <span className={`status-orb status-${domain.status}`} aria-hidden="true" />
+          <span
+            className={`status-orb status-${domain.status}`}
+            aria-hidden="true"
+          />
           <div>
             <div className="domain-title-line">
               <h3>{domain.name}</h3>
@@ -702,10 +828,10 @@ function PostureStrip({ result }: { result: ReconResult }) {
           !composite
             ? "neutral"
             : composite.score >= 80
-            ? "good"
-            : composite.score >= 60
-              ? "warn"
-              : "bad"
+              ? "good"
+              : composite.score >= 60
+                ? "warn"
+                : "bad"
         }
       />
       <PostureItem
@@ -737,12 +863,13 @@ function PostureItem({
 function isReconResult(value: unknown): value is ReconResult {
   return Boolean(
     value &&
-      typeof value === "object" &&
-      "schemaVersion" in value &&
-      (value.schemaVersion === 2 ||
-        value.schemaVersion === 3 ||
-        value.schemaVersion === 4 ||
-        value.schemaVersion === 5),
+    typeof value === "object" &&
+    "schemaVersion" in value &&
+    (value.schemaVersion === 2 ||
+      value.schemaVersion === 3 ||
+      value.schemaVersion === 4 ||
+      value.schemaVersion === 5 ||
+      value.schemaVersion === 6),
   );
 }
 
@@ -754,7 +881,11 @@ function StatusBadge({ status }: { status: DomainInventoryItem["status"] }) {
     unchecked: "Not checked",
     warning: "Review",
   };
-  return <span className={`status-badge status-badge-${status}`}>{labels[status]}</span>;
+  return (
+    <span className={`status-badge status-badge-${status}`}>
+      {labels[status]}
+    </span>
+  );
 }
 
 function Stat({ label, value }: { label: string; value: number }) {
@@ -768,7 +899,11 @@ function Stat({ label, value }: { label: string; value: number }) {
 
 function InventoryLoading() {
   return (
-    <div className="domain-list" aria-label="Loading domain inventory" role="status">
+    <div
+      className="domain-list"
+      aria-label="Loading domain inventory"
+      role="status"
+    >
       {[0, 1].map((item) => (
         <div className="loading-card" key={item}>
           <span />

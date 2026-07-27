@@ -29,7 +29,10 @@ test("production bundle includes health and metadata routes", async () => {
     new URL("dist/server/index.js", projectRoot),
     "utf8",
   );
-  assert.match(serverBundle, /SenderStack — Domain Technology Intelligence/);
+  assert.match(
+    serverBundle,
+    /SenderStack — Public Domain and Email Intelligence/,
+  );
   assert.match(serverBundle, /database:\s*"connected"/);
   assert.match(serverBundle, /service:\s*"domain-intelligence"/);
   assert.match(serverBundle, /x-forwarded-host/);

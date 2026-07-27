@@ -143,7 +143,7 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   }
 
   const report = assembleReconResult("acme.test", stages);
-  assert.equal(report.schemaVersion, 5);
+  assert.equal(report.schemaVersion, 6);
   assert.equal(
     report.coverage.completedStages.length,
     RECON_STAGE_IDS.length,
@@ -407,6 +407,46 @@ test("skips change comparison for legacy saved results without recon fields", ()
   } as ReconResult;
 
   assert.deepEqual(detectChanges(legacy, current), []);
+});
+
+test("marks removals as incomparable when their source was unavailable", () => {
+  const previous = {
+    checkedAt: "2026-07-26T00:00:00.000Z",
+    publicIntelligence: {
+      subdomains: [
+        {
+          addresses: [],
+          cname: null,
+          firstSeen: null,
+          hostname: "archive.acme.test",
+          lastSeen: null,
+          sensitive: false,
+          source: "ct",
+        },
+      ],
+    },
+    records: { foundation: [] },
+    schemaVersion: 6,
+    securityPosture: {
+      overall: { grade: "B", score: 80 },
+    },
+    technologies: [],
+  } as unknown as ReconResult;
+  const current = {
+    checkedAt: "2026-07-27T00:00:00.000Z",
+    publicIntelligence: { subdomains: [] },
+    records: { foundation: [] },
+    schemaVersion: 6,
+    securityPosture: {
+      overall: { grade: "B", score: 80 },
+    },
+    technologies: [],
+    warnings: ["Certificate Transparency request timed out."],
+  } as unknown as ReconResult;
+
+  const changes = detectChanges(previous, current);
+  assert.equal(changes[0]?.state, "comparison_withheld");
+  assert.match(changes[0]?.description ?? "", /could not be compared reliably/i);
 });
 
 function createDnsFetcher(

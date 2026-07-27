@@ -4,6 +4,7 @@ import type {
 } from "@/lib/inventory";
 import type { ReconResult, TechnologyEvidence } from "@/lib/recon/types";
 import type { SpfEvidence } from "@/lib/spf/catalog";
+import { classifyWarning } from "@/lib/reporting";
 
 const CSV_COLUMNS = [
   "domain",
@@ -492,6 +493,20 @@ function addReconRows(
       metadata: json({ evidence: item.evidence }),
     });
   }
+  for (const item of recon.publicIntelligence.changeHistory ?? []) {
+    add({
+      section: "scan_context",
+      category: "change history",
+      name: item.changeType,
+      value: item.description,
+      source: "saved scan comparison",
+      last_seen: item.detectedAt,
+      metadata: json({
+        currentCheckId: item.currentCheckId,
+        previousCheckId: item.previousCheckId,
+      }),
+    });
+  }
   for (const item of recon.publicIntelligence.unknownFingerprints) {
     add({
       section: "scan_context",
@@ -509,18 +524,29 @@ function addReconRows(
       category: "change",
       name: change.changeType,
       value: change.description,
+      status: change.state ?? "changed",
+      confidence: change.confidence ?? "",
       source: "scan comparison",
       meaning: "Difference between the current and previous completed scans.",
+      metadata: json({
+        after: change.after,
+        before: change.before,
+        entityId: change.entityId,
+        entityName: change.entityName,
+        observedAt: change.observedAt,
+      }),
     });
   }
   for (const warning of recon.warnings) {
+    const classified = classifyWarning(warning);
     add({
       section: "scan_context",
-      category: "warning",
+      category: `warning:${classified.category}`,
       name: "Scan note",
       value: warning,
       source: "scanner",
-      meaning: "A limit, missing record, or source condition that affects interpretation.",
+      meaning: classified.impact,
+      metadata: json({ retryable: classified.retryable }),
     });
   }
 
@@ -606,7 +632,9 @@ function currentRecon(value: unknown): ReconResult | null {
     value &&
     typeof value === "object" &&
     "schemaVersion" in value &&
-    (value.schemaVersion === 4 || value.schemaVersion === 5)
+    (value.schemaVersion === 4 ||
+      value.schemaVersion === 5 ||
+      value.schemaVersion === 6)
   ) {
     return value as ReconResult;
   }

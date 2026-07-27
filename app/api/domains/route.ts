@@ -5,8 +5,17 @@ import {
   type DomainInventoryItem,
 } from "@/lib/inventory";
 import {
+  canReviewLearning,
+  requireWebAccess,
+  webAccessError,
+} from "@/lib/auth/web";
+import { AuthenticationError } from "@/lib/auth/session";
+import {
+  claimReconFinalization,
   getReconScan,
+  releaseReconFinalization,
   saveReconStage,
+  scanReadyStages,
   startReconScan,
 } from "@/lib/recon/session";
 import {
@@ -25,12 +34,22 @@ export const dynamic = "force-dynamic";
 
 const MAX_BODY_BYTES = 2_048;
 
-export async function GET(): Promise<Response> {
+export async function GET(request: Request): Promise<Response> {
   try {
-    return Response.json(await listInventory(), {
+    const access = await requireWebAccess(request);
+    return Response.json(
+      await listInventory(
+        access.user?.id ?? null,
+        canReviewLearning(access),
+      ),
+      {
       headers: { "cache-control": "no-store" },
-    });
+      },
+    );
   } catch (error) {
+    if (error instanceof AuthenticationError) {
+      return webAccessError(error);
+    }
     console.error(
       JSON.stringify({
         event: "inventory_read_failed",
@@ -45,6 +64,31 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(request: Request): Promise<Response> {
+  try {
+    const access = await requireWebAccess(request, { mutation: true });
+    return runScanStageRequest(
+      request,
+      {
+        apiKeyId: null,
+        requestedVia: "web",
+        userId: access.user?.id ?? null,
+      },
+      { allowAnyExistingScan: access.localDevelopment },
+    );
+  } catch (error) {
+    return webAccessError(error);
+  }
+}
+
+export async function runScanStageRequest(
+  request: Request,
+  attribution: {
+    apiKeyId: string | null;
+    requestedVia: "api" | "web";
+    userId: string | null;
+  },
+  options: { allowAnyExistingScan?: boolean } = {},
+): Promise<Response> {
   const declaredLength = Number(request.headers.get("content-length") ?? "0");
   if (declaredLength > MAX_BODY_BYTES) {
     return Response.json({ error: "Request body is too large." }, { status: 413 });
@@ -74,7 +118,7 @@ export async function POST(request: Request): Promise<Response> {
           { status: 409 },
         );
       }
-      session = await startReconScan(domain);
+      session = await startReconScan(domain, attribution);
     } else {
       if (typeof payload.scanId !== "string") {
         return Response.json({ error: "scanId must be a string." }, { status: 400 });
@@ -84,6 +128,15 @@ export async function POST(request: Request): Promise<Response> {
         return Response.json(
           { error: "This scan session expired. Start a new scan." },
           { status: 410 },
+        );
+      }
+      if (
+        !options.allowAnyExistingScan &&
+        existing.userId !== attribution.userId
+      ) {
+        return Response.json(
+          { error: "This scan session does not exist." },
+          { status: 404 },
         );
       }
       if (existing.domain !== domain) {
@@ -103,36 +156,55 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    if (session.completedStages.length === RECON_STAGE_IDS.length) {
-      const resolution = assembleReconResult(domain, session.stageResults);
-      const saved = await saveReconResult(
-        resolution,
-        Date.now() - session.startedAt,
-        session.id,
-      );
-      session = completedSession(session, resolution);
+    if (session.status === "finalizing") {
       return Response.json(
-        scanResponse(session, saved, null, resolution),
+        scanResponse(session, null, null, null),
         { headers: { "cache-control": "no-store" } },
       );
     }
 
-    const nextStage = RECON_STAGE_IDS[session.completedStages.length];
-    const requestedStage =
-      payload.stage === undefined ? nextStage : validateStage(payload.stage);
-    if (requestedStage !== nextStage) {
-      if (session.stageResults[requestedStage]) {
-        return Response.json(
-          scanResponse(session, null, requestedStage, null),
-          { headers: { "cache-control": "no-store" } },
-        );
-      }
+    if (session.completedStages.length === RECON_STAGE_IDS.length) {
+      const finalized = await finalizeScan(session);
       return Response.json(
-        { error: `The next required scan stage is ${nextStage}.` },
+        scanResponse(
+          finalized.session,
+          finalized.saved,
+          null,
+          finalized.resolution,
+        ),
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+
+    const readyStages = scanReadyStages(session);
+    const requestedStage =
+      payload.stage === undefined
+        ? readyStages[0]
+        : validateStage(payload.stage);
+    if (!requestedStage) {
+      return Response.json(
+        { error: "No scan stage is currently ready to run." },
+        { status: 409 },
+      );
+    }
+    if (session.stageResults[requestedStage]) {
+      return Response.json(
+        scanResponse(session, null, requestedStage, null),
+        { headers: { "cache-control": "no-store" } },
+      );
+    }
+    if (!readyStages.includes(requestedStage)) {
+      return Response.json(
+        {
+          error:
+            `Stage ${requestedStage} is not ready. ` +
+            `Ready stages: ${readyStages.join(", ") || "none"}.`,
+        },
         { status: 409 },
       );
     }
 
+    const stageStartedAt = Date.now();
     const stageResult = await runReconStage(domain, requestedStage, {
       initialDnsResults: session.stageResults.foundation?.foundation,
       priorStageResults: session.stageResults,
@@ -145,18 +217,19 @@ export async function POST(request: Request): Promise<Response> {
         ),
       );
     }
-    session = await saveReconStage(session.id, stageResult);
+    session = await saveReconStage(
+      session.id,
+      stageResult,
+      Date.now() - stageStartedAt,
+    );
 
     let saved: DomainInventoryItem | null = null;
-    let resolution = null;
+    let resolution: ReconScanSession["result"] = null;
     if (session.completedStages.length === RECON_STAGE_IDS.length) {
-      resolution = assembleReconResult(domain, session.stageResults);
-      saved = await saveReconResult(
-        resolution,
-        Date.now() - session.startedAt,
-        session.id,
-      );
-      session = completedSession(session, resolution);
+      const finalized = await finalizeScan(session);
+      session = finalized.session;
+      saved = finalized.saved;
+      resolution = finalized.resolution;
     }
 
     console.log(
@@ -225,14 +298,18 @@ function scanResponse(
   resolution: ReconScanSession["result"],
 ) {
   const completed = session.completedStages.length;
+  const readyStages = scanReadyStages(session);
   return {
     complete: session.status === "complete",
+    completedStages: session.completedStages,
     domain,
-    nextStage: RECON_STAGE_IDS[completed] ?? null,
+    nextStage: readyStages[0] ?? null,
     progress: Math.round((completed / RECON_STAGE_IDS.length) * 100),
+    readyStages,
     resolution,
     scanId: session.id,
     stage,
+    status: session.status,
     stageSummary: stage
       ? {
           lookupCount: session.stageResults[stage]?.lookupCount ?? 0,
@@ -242,6 +319,46 @@ function scanResponse(
         }
       : null,
   };
+}
+
+async function finalizeScan(session: ReconScanSession): Promise<{
+  resolution: ReconScanSession["result"];
+  saved: DomainInventoryItem | null;
+  session: ReconScanSession;
+}> {
+  const claimed = await claimReconFinalization(session.id);
+  if (!claimed) {
+    const latest = await getReconScan(session.id);
+    if (!latest) throw new Error("This scan session no longer exists.");
+    return {
+      resolution: latest.result,
+      saved:
+        latest.status === "complete"
+          ? await findSavedDomain(latest.domain)
+          : null,
+      session: latest,
+    };
+  }
+
+  try {
+    const resolution = assembleReconResult(
+      session.domain,
+      session.stageResults,
+    );
+    const saved = await saveReconResult(
+      resolution,
+      Date.now() - session.startedAt,
+      session.id,
+    );
+    return {
+      resolution,
+      saved,
+      session: completedSession(session, resolution),
+    };
+  } catch (error) {
+    await releaseReconFinalization(session.id);
+    throw error;
+  }
 }
 
 function validateStage(value: unknown): ReconStageId {

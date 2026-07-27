@@ -36,6 +36,8 @@ public records. The scanner does not depend on paid enrichment providers.
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
 | NVD | CVE leads for evidence-backed software versions | 2 version queries |
 | SenderStack D1 history | First-party DNS answers, subdomains, analytics IDs, and technology adoption accumulated from SenderStack scans | Organic coverage only; no purchased passive dataset |
+| HIBP public web lookup | Public breach and paste records associated with an exact email address | Best effort; full email is sent to HIBP; source may reject or rate-limit |
+| Gravatar | MD5-address profile and linked public accounts | 1 profile request; full email is hashed locally before the request |
 
 ## Implemented signals
 
@@ -65,6 +67,8 @@ public records. The scanner does not depend on paid enrichment providers.
 | Analytics-ID correlation | Exact public analytics identifiers shared by domains already saved in SenderStack | Indicative operational relationship; never proof of ownership |
 | Technology history | First/last observation and current/absent state for catalogued technologies | Confirmed SenderStack observation history |
 | Global subdomain history | Names observed across CT, wildcard-filtered DNS discovery, service records, and other saved scan stages | Confirmed source observation; current status shown separately |
+| Email breach / paste exposure | Itemized HIBP public breach and paste records, when the source responds | Confirmed source return; no response or source failure is not a clean result |
+| Email profile | Public Gravatar profile and linked accounts | Confirmed public profile response |
 
 ## First-party historical indexes
 
@@ -79,6 +83,25 @@ Historical-only rows are retained rather than deleted. The interface labels
 them separately from records observed in the current scan. Cross-domain
 correlation is limited to an exact shared public analytics ID and includes an
 explicit statement that the match does not prove common ownership.
+
+Domain change rows are also retained as a dated timeline. A technology,
+subdomain, DNS, or posture removal is emitted only when the current scan
+successfully covered the source required to make that comparison. Otherwise the
+report marks the comparison as withheld.
+
+## Email lookup coverage
+
+Email lookups report coverage per stage as `complete`, `partial`,
+`unavailable`, or `not-configured`. The full email address is disclosed to the
+user before it is sent to an exact-address lookup source. No message is sent to
+the inbox and SenderStack does not attempt account authentication.
+
+The public HIBP lookup and Gravatar require no paid credential. HIBP is
+best-effort because its public web endpoint can reject automated or rate-limited
+requests. IntelX, account-enumeration, and Google-profile backends are optional
+and remain `not-configured` unless an operator explicitly provides a compatible
+backend. An unconfigured or unavailable source must never be presented as “no
+exposure found.”
 
 ## Learning system
 
@@ -114,6 +137,9 @@ and an evidence-shape test.
   visible unless their bundle contains a static signature.
 - OPENPGPKEY and arbitrary DKIM selectors cannot be enumerated from a domain
   alone.
+- Public email exposure sources can change, rate-limit, or reject automated
+  requests. A completed lookup is bounded to the sources and services listed in
+  its coverage section; it is not proof that an address has no other exposure.
 
 ## Updating mappings
 
@@ -123,3 +149,6 @@ Add or promote a rule only when a fixture proves:
 2. a boundary/token lookalike is rejected; and
 3. the emitted evidence has the correct signal, record type, query, match,
    value, and confidence.
+
+The reporting rules for complete, partial, unavailable, and not-configured
+sources are defined in [`reporting-contract.md`](reporting-contract.md).

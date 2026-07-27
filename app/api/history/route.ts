@@ -1,5 +1,6 @@
 import { DomainInputError, normalizeDomainInput } from "@/lib/domain";
 import {
+  domainChangeHistory,
   domainsForAnalyticsId,
   domainsUsingTechnology,
   lookupPassiveDns,
@@ -7,6 +8,8 @@ import {
   subdomainsForDomain,
   technologyHistory,
 } from "@/lib/history";
+import { requireWebAccess, webAccessError } from "@/lib/auth/web";
+import { AuthenticationError } from "@/lib/auth/session";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +17,7 @@ const MAX_IDENTIFIER_LENGTH = 160;
 
 export async function GET(request: Request): Promise<Response> {
   try {
+    await requireWebAccess(request);
     const url = new URL(request.url);
     const domain = url.searchParams.get("domain");
     const hostname = url.searchParams.get("hostname");
@@ -34,12 +38,19 @@ export async function GET(request: Request): Promise<Response> {
 
     if (domain) {
       const normalized = normalizeDomainInput(domain);
-      const [passiveDns, subdomains, technologies] = await Promise.all([
+      const [changes, passiveDns, subdomains, technologies] = await Promise.all([
+        domainChangeHistory(normalized),
         passiveDnsForDomain(normalized),
         subdomainsForDomain(normalized),
         technologyHistory(normalized),
       ]);
-      return noStore({ domain: normalized, passiveDns, subdomains, technologies });
+      return noStore({
+        changes,
+        domain: normalized,
+        passiveDns,
+        subdomains,
+        technologies,
+      });
     }
 
     if (hostname) {
@@ -67,6 +78,9 @@ export async function GET(request: Request): Promise<Response> {
       technologyId: normalized,
     });
   } catch (error) {
+    if (error instanceof AuthenticationError) {
+      return webAccessError(error);
+    }
     const inputError =
       error instanceof DomainInputError ||
       (error instanceof Error && error.name === "HistoryInputError");

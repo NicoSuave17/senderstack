@@ -68,10 +68,156 @@ export const reconScans = sqliteTable(
     status: text("status").notNull().default("running"),
     stageResultsJson: text("stage_results_json").notNull().default("{}"),
     resultJson: text("result_json"),
+    userId: text("user_id"),
+    apiKeyId: text("api_key_id"),
+    requestedVia: text("requested_via").notNull().default("web"),
     startedAt: integer("started_at").notNull(),
     updatedAt: integer("updated_at").notNull(),
   },
   (table) => [index("recon_scans_updated_idx").on(table.updatedAt)],
+);
+
+export const reconScanStages = sqliteTable(
+  "recon_scan_stages",
+  {
+    scanId: text("scan_id")
+      .notNull()
+      .references(() => reconScans.id, { onDelete: "cascade" }),
+    stage: text("stage").notNull(),
+    resultJson: text("result_json").notNull(),
+    durationMs: integer("duration_ms").notNull().default(0),
+    completedAt: integer("completed_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.scanId, table.stage] }),
+    index("recon_scan_stages_scan_completed_idx").on(
+      table.scanId,
+      table.completedAt,
+    ),
+  ],
+);
+
+export const users = sqliteTable(
+  "users",
+  {
+    id: text("id").primaryKey(),
+    githubUserId: text("github_user_id").notNull(),
+    githubLogin: text("github_login").notNull(),
+    email: text("email"),
+    name: text("name"),
+    avatarUrl: text("avatar_url"),
+    status: text("status").notNull().default("active"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    lastLoginAt: integer("last_login_at").notNull(),
+  },
+  (table) => [
+    uniqueIndex("users_github_user_id_unique").on(table.githubUserId),
+    index("users_github_login_idx").on(table.githubLogin),
+  ],
+);
+
+export const oauthLoginAttempts = sqliteTable(
+  "oauth_login_attempts",
+  {
+    stateHash: text("state_hash").primaryKey(),
+    codeVerifier: text("code_verifier").notNull(),
+    redirectTo: text("redirect_to").notNull().default("/account"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+  },
+  (table) => [index("oauth_login_attempts_expires_idx").on(table.expiresAt)],
+);
+
+export const userSessions = sqliteTable(
+  "user_sessions",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+    revokedAt: integer("revoked_at"),
+    userAgent: text("user_agent"),
+  },
+  (table) => [
+    index("user_sessions_user_expires_idx").on(table.userId, table.expiresAt),
+  ],
+);
+
+export const apiKeys = sqliteTable(
+  "api_keys",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    keyPrefix: text("key_prefix").notNull(),
+    secretHash: text("secret_hash").notNull(),
+    scopesJson: text("scopes_json").notNull().default("[]"),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at"),
+    lastUsedAt: integer("last_used_at"),
+    revokedAt: integer("revoked_at"),
+  },
+  (table) => [
+    uniqueIndex("api_keys_prefix_unique").on(table.keyPrefix),
+    index("api_keys_user_created_idx").on(table.userId, table.createdAt),
+  ],
+);
+
+export const apiUsageDaily = sqliteTable(
+  "api_usage_daily",
+  {
+    apiKeyId: text("api_key_id")
+      .notNull()
+      .references(() => apiKeys.id, { onDelete: "cascade" }),
+    usageDate: text("usage_date").notNull(),
+    requestCount: integer("request_count").notNull().default(0),
+    scanCount: integer("scan_count").notNull().default(0),
+    lastRequestAt: integer("last_request_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.apiKeyId, table.usageDate] }),
+    index("api_usage_daily_date_idx").on(table.usageDate),
+  ],
+);
+
+export const apiRateWindows = sqliteTable(
+  "api_rate_windows",
+  {
+    apiKeyId: text("api_key_id")
+      .notNull()
+      .references(() => apiKeys.id, { onDelete: "cascade" }),
+    windowStartedAt: integer("window_started_at").notNull(),
+    requestCount: integer("request_count").notNull().default(0),
+    scanCount: integer("scan_count").notNull().default(0),
+  },
+  (table) => [
+    primaryKey({ columns: [table.apiKeyId, table.windowStartedAt] }),
+    index("api_rate_windows_started_idx").on(table.windowStartedAt),
+  ],
+);
+
+export const userDomains = sqliteTable(
+  "user_domains",
+  {
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    firstRequestedAt: integer("first_requested_at").notNull(),
+    lastRequestedAt: integer("last_requested_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.domainId] }),
+    index("user_domains_domain_idx").on(table.domainId),
+  ],
 );
 
 export const checks = sqliteTable(
@@ -88,9 +234,13 @@ export const checks = sqliteTable(
     durationMs: integer("duration_ms").notNull().default(0),
     error: text("error"),
     resultJson: text("result_json").notNull(),
-    createdAt: text("created_at").notNull().default(sql`CURRENT_TIMESTAMP`),
+    createdAt: text("created_at")
+      .notNull()
+      .default(sql`CURRENT_TIMESTAMP`),
   },
-  (table) => [index("checks_domain_checked_idx").on(table.domainId, table.checkedAt)],
+  (table) => [
+    index("checks_domain_checked_idx").on(table.domainId, table.checkedAt),
+  ],
 );
 
 export const ctSubdomains = sqliteTable(
@@ -105,7 +255,9 @@ export const ctSubdomains = sqliteTable(
     cname: text("cname"),
     firstSeenInCt: text("first_seen_in_ct"),
     lastSeenInCt: text("last_seen_in_ct"),
-    sensitive: integer("sensitive", { mode: "boolean" }).notNull().default(false),
+    sensitive: integer("sensitive", { mode: "boolean" })
+      .notNull()
+      .default(false),
     lastCheckedAt: integer("last_checked_at").notNull(),
   },
   (table) => [
@@ -330,5 +482,128 @@ export const techDetections = sqliteTable(
     ),
     index("tech_detections_technology_idx").on(table.technologyId),
     index("tech_detections_domain_idx").on(table.domain),
+  ],
+);
+
+export const emailLookups = sqliteTable(
+  "email_lookups",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    emailDomain: text("email_domain").notNull(),
+    providerType: text("provider_type").notNull(),
+    status: text("status").notNull().default("running"),
+    resultJson: text("result_json"),
+    startedAt: integer("started_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    completedAt: integer("completed_at"),
+    userId: text("user_id"),
+    apiKeyId: text("api_key_id"),
+    requestedVia: text("requested_via").notNull().default("web"),
+  },
+  (table) => [
+    index("email_lookups_email_updated_idx").on(table.email, table.updatedAt),
+    index("email_lookups_updated_idx").on(table.updatedAt),
+  ],
+);
+
+export const emailLookupStages = sqliteTable(
+  "email_lookup_stages",
+  {
+    emailLookupId: text("email_lookup_id")
+      .notNull()
+      .references(() => emailLookups.id, { onDelete: "cascade" }),
+    stage: text("stage").notNull(),
+    resultJson: text("result_json").notNull(),
+    durationMs: integer("duration_ms").notNull().default(0),
+    completedAt: integer("completed_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.emailLookupId, table.stage] }),
+    index("email_lookup_stages_lookup_completed_idx").on(
+      table.emailLookupId,
+      table.completedAt,
+    ),
+  ],
+);
+
+export const emailBreachRecords = sqliteTable(
+  "email_breach_records",
+  {
+    id: text("id").primaryKey(),
+    emailLookupId: text("email_lookup_id")
+      .notNull()
+      .references(() => emailLookups.id, { onDelete: "cascade" }),
+    breachName: text("breach_name").notNull(),
+    breachDate: text("breach_date"),
+    dataClassesJson: text("data_classes_json").notNull().default("[]"),
+    source: text("source").notNull(),
+    description: text("description"),
+    verified: integer("verified", { mode: "boolean" }).notNull().default(false),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+  },
+  (table) => [
+    uniqueIndex("email_breach_unique").on(
+      table.emailLookupId,
+      table.breachName,
+      table.source,
+    ),
+    index("email_breach_lookup_idx").on(table.emailLookupId),
+  ],
+);
+
+export const emailAccountEnum = sqliteTable(
+  "email_account_enum",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    serviceName: text("service_name").notNull(),
+    serviceDomain: text("service_domain").notNull(),
+    exists: integer("account_exists", { mode: "boolean" }).notNull(),
+    detectionMethod: text("detection_method").notNull(),
+    evidenceJson: text("evidence_json").notNull(),
+    partiallyObfuscatedRecoveryEmail: text("recovery_email"),
+    partiallyObfuscatedRecoveryPhone: text("recovery_phone"),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+    ttlExpires: integer("ttl_expires").notNull(),
+  },
+  (table) => [
+    uniqueIndex("email_account_enum_unique").on(
+      table.email,
+      table.serviceDomain,
+    ),
+    index("email_account_enum_email_idx").on(table.email),
+    index("email_account_enum_ttl_idx").on(table.ttlExpires),
+  ],
+);
+
+export const emailGoogleProfiles = sqliteTable(
+  "email_google_profiles",
+  {
+    id: text("id").primaryKey(),
+    email: text("email").notNull(),
+    gaiaId: text("gaia_id"),
+    displayName: text("display_name"),
+    profilePhotoUrl: text("profile_photo_url"),
+    accountType: text("account_type").notNull(),
+    workspaceDomain: text("workspace_domain"),
+    servicesActivatedJson: text("services_json").notNull().default("[]"),
+    youtubeChannelUrl: text("youtube_channel_url"),
+    mapsReviewsPublic: integer("maps_reviews_public", { mode: "boolean" }),
+    mapsReviewsCount: integer("maps_reviews_count"),
+    calendarPublic: integer("calendar_public", { mode: "boolean" }),
+    calendarExposureLevel: text("calendar_exposure_level"),
+    lastProfileEdit: text("last_profile_edit"),
+    otherUsernamesJson: text("other_usernames_json").notNull().default("[]"),
+    firstSeen: integer("first_seen").notNull(),
+    lastSeen: integer("last_seen").notNull(),
+    ttlExpires: integer("ttl_expires").notNull(),
+  },
+  (table) => [
+    uniqueIndex("email_google_profiles_email_unique").on(table.email),
+    index("email_google_profiles_gaia_idx").on(table.gaiaId),
+    index("email_google_profiles_ttl_idx").on(table.ttlExpires),
   ],
 );

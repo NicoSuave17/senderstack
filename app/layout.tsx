@@ -28,35 +28,35 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     metadataBase: new URL(origin),
     title: {
-      default: "SenderStack — Domain Technology Intelligence",
+      default: "SenderStack — Public Domain and Email Intelligence",
       template: "%s · SenderStack",
     },
     description:
-      "Build a dated, evidence-backed view of a domain's infrastructure, software, security, history, and business signals from free public records.",
+      "Build dated, evidence-backed domain and email exposure reports from free public records, with explicit source coverage and complete exports.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       description:
-        "Map infrastructure, software, security posture, and public history with zero paid data providers.",
+        "Map public infrastructure, software, security posture, email exposure, and history with clear evidence and source coverage.",
       images: [
         {
-          alt: "SenderStack maps a domain to evidence-backed public intelligence.",
-          height: 909,
+          alt: "SenderStack maps domain and email evidence with clear source coverage.",
+          height: 910,
           url: socialImage,
-          width: 1731,
+          width: 1729,
         },
       ],
-      title: "SenderStack — Reveal the stack behind any domain",
+      title: "SenderStack — Public evidence. Clear coverage.",
       type: "website",
     },
     twitter: {
       card: "summary_large_image",
       description:
-        "Map infrastructure, software, security posture, and public history with zero paid data providers.",
+        "Map public infrastructure, software, security posture, email exposure, and history with clear evidence and source coverage.",
       images: [socialImage],
-      title: "SenderStack — Reveal the stack behind any domain",
+      title: "SenderStack — Public evidence. Clear coverage.",
     },
   };
 }

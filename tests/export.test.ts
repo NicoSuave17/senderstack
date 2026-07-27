@@ -197,7 +197,7 @@ const recon = {
     probedCnames: [],
     srv: [],
   },
-  schemaVersion: 5,
+  schemaVersion: 6,
   securityPosture: {
     dnsSecurity: { findings: ["DNSSEC is not validated."], grade: "C" },
     emailSecurity: { findings: ["DMARC rejects failures."], grade: "A" },
@@ -305,6 +305,7 @@ test("domain JSON export preserves the complete record and export timestamp", ()
 
 test("inventory JSON export preserves summary and all domain records", () => {
   const inventory: InventoryResponse = {
+    canReviewLearning: false,
     domains: [domain],
     summary: {
       domainCount: 1,

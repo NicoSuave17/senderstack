@@ -14,11 +14,18 @@ import type {
 import type {
   DnsQueryResult,
   DiscoveredHost,
+  Grade,
   ReconResult,
   TechnologyEvidence,
 } from "@/lib/recon/types";
 import type { SpfEvidence } from "@/lib/spf/catalog";
 import type { SpfResolution } from "@/lib/spf/resolver";
+import {
+  buildExecutiveFindings,
+  groupWarnings,
+  summarizeDnsCoverage,
+  summarizeScriptHosts,
+} from "@/lib/reporting";
 
 type SectionId =
   | "technologies"
@@ -263,6 +270,18 @@ export function DomainIntelligence({
         />
       </div>
 
+      {current ? (
+        <ExecutiveSummary result={current} />
+      ) : (
+        <div className="report-generation-note">
+          <strong>Recheck recommended</strong>
+          <span>
+            This saved result predates the current reporting model. Recheck the
+            domain to collect comparable evidence, coverage, and change context.
+          </span>
+        </div>
+      )}
+
       <div className="intelligence-browser">
         <div className="intelligence-browser-heading">
           <div>
@@ -364,6 +383,72 @@ function GlanceCard({
       <strong>{value}</strong>
       <small>{note}</small>
     </div>
+  );
+}
+
+function ExecutiveSummary({ result }: { result: ReconResult }) {
+  const findings = buildExecutiveFindings(result);
+  const warningGroups = groupWarnings(result.warnings);
+  const collectionNotes =
+    warningGroups.find((group) => group.category === "collection")?.items
+      .length ?? 0;
+  const configurationNotes =
+    warningGroups.find((group) => group.category === "configuration")?.items
+      .length ?? 0;
+  return (
+    <section className="report-summary" aria-label="Report summary">
+      <div className="report-summary-heading">
+        <div>
+          <span className="eyebrow">Evidence-led summary</span>
+          <h4>What deserves attention first</h4>
+          <p>
+            Findings are ordered by severity and separated from collection
+            limits. Every claim below links back to retained public evidence.
+          </p>
+        </div>
+        <div className="summary-grade">
+          <span>Overall security</span>
+          <strong>{result.securityPosture.overall.grade}</strong>
+          <small>{result.securityPosture.overall.score}/100</small>
+        </div>
+      </div>
+      <div className="summary-health-strip">
+        <span>
+          <strong>{findings.length}</strong> interpreted findings
+        </span>
+        <span>
+          <strong>{configurationNotes}</strong> configuration notes
+        </span>
+        <span>
+          <strong>{collectionNotes}</strong> source availability notes
+        </span>
+        <span>
+          <strong>{result.changes.length}</strong> comparable changes
+        </span>
+      </div>
+      {findings.length > 0 ? (
+        <div className="summary-findings">
+          {findings.slice(0, 5).map((finding) => (
+            <article
+              className={`summary-finding summary-finding-${finding.severity}`}
+              key={finding.id}
+            >
+              <div>
+                <span>{finding.category}</span>
+                <span>{finding.confidence}</span>
+              </div>
+              <h5>{finding.title}</h5>
+              <p>{finding.summary}</p>
+              {finding.action ? <small>{finding.action}</small> : null}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <EmptyFinding>
+          No material issue was synthesized from the retained evidence.
+        </EmptyFinding>
+      )}
+    </section>
   );
 }
 
@@ -560,6 +645,7 @@ function ExposurePanel({
         title="Publicly observable security surface"
         why="A 200 response means content was reachable; 401 or 403 means an access control responded. Those statuses are leads, not automatic vulnerabilities."
       />
+      {result ? <SecurityPostureDetails result={result} /> : null}
       <ToolList
         empty="No catalogued security product was identified."
         tools={tools}
@@ -631,6 +717,64 @@ function ExposurePanel({
         )}
       </div>
     </>
+  );
+}
+
+function SecurityPostureDetails({ result }: { result: ReconResult }) {
+  const sections = [
+    {
+      findings: result.securityPosture.emailSecurity.findings,
+      grade: result.securityPosture.emailSecurity.grade,
+      label: "Email authentication",
+    },
+    {
+      findings: result.securityPosture.dnsSecurity.findings,
+      grade: result.securityPosture.dnsSecurity.grade,
+      label: "DNS security",
+    },
+    {
+      findings: result.securityPosture.webSecurity.findings,
+      grade: result.securityPosture.webSecurity.grade,
+      label: "Web headers",
+    },
+    {
+      findings: result.securityPosture.tlsSecurity.findings,
+      grade: result.securityPosture.tlsSecurity.grade,
+      label: "TLS security",
+    },
+    {
+      findings: result.securityPosture.infrastructureExposure.findings,
+      grade: result.securityPosture.infrastructureExposure.grade,
+      label: "Public exposure",
+    },
+  ];
+  return (
+    <div className="evidence-group">
+      <SectionTitle title="Security grades and underlying findings" />
+      <div className="security-posture-grid">
+        {sections.map((section) => (
+          <article className="posture-detail" key={section.label}>
+            <div>
+              <h5>{section.label}</h5>
+              <span
+                className={`grade-pill grade-${gradeTone(section.grade)}`}
+              >
+                {section.grade}
+              </span>
+            </div>
+            {section.findings.length > 0 ? (
+              <ul>
+                {section.findings.map((finding) => (
+                  <li key={finding}>{finding}</li>
+                ))}
+              </ul>
+            ) : (
+              <p>No adverse finding was retained for this area.</p>
+            )}
+          </article>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -797,11 +941,13 @@ function EmailDnsPanel({
 
   const dmarc = result.mailSecurity.dmarc;
   const activeDkim = result.mailSecurity.dkim.filter((item) => !item.revoked);
-  const rawQueries = [
+  const allQueries = uniqueDnsQueries([
     ...result.records.foundation,
     ...result.records.probedCnames,
     ...result.records.srv,
-  ].filter((query) => query.records.length > 0);
+  ]);
+  const rawQueries = allQueries.filter((query) => query.records.length > 0);
+  const dnsCoverage = summarizeDnsCoverage(allQueries);
   return (
     <>
       <PanelIntro
@@ -849,20 +995,93 @@ function EmailDnsPanel({
           status={result.mailSecurity.tlsRpt ? "published" : "missing"}
           value={result.mailSecurity.tlsRpt ?? "Not published"}
         />
+        <MailControl
+          label="BIMI"
+          meaning="A brand-indicator policy that can reference a verified logo."
+          status={result.mailSecurity.bimi ? "published" : "missing"}
+          value={result.mailSecurity.bimi ?? "Not published"}
+        />
+        <MailControl
+          label="DANE for mail"
+          meaning="TLSA records can bind mail transport certificates through DNSSEC."
+          status={
+            result.mailSecurity.tlsa.length > 0
+              ? `${result.mailSecurity.tlsa.length} records`
+              : "not observed"
+          }
+          value={
+            result.mailSecurity.tlsa.map((record) => record.data).join(" · ") ||
+            "No TLSA record was retained for a probed mail service."
+          }
+        />
       </div>
-      {activeDkim.length > 0 ? (
-        <DataDisclosure count={activeDkim.length} label="DKIM selectors">
+      <DataDisclosure count={dmarc.enabled ? 1 : 0} label="DMARC policy details">
+        {dmarc.enabled ? (
+          <dl className="detail-grid">
+            <Detail label="Policy" value={dmarc.policy ?? "Not set"} />
+            <Detail
+              label="Subdomain policy"
+              value={dmarc.subdomainPolicy ?? "Inherits apex policy"}
+            />
+            <Detail label="Applied percentage" value={`${dmarc.pct}%`} />
+            <Detail label="DKIM alignment" value={dmarc.adkim} />
+            <Detail label="SPF alignment" value={dmarc.aspf} />
+            <Detail
+              label="Aggregate reports"
+              value={dmarc.rua.join(" · ") || "No rua destination"}
+            />
+            <Detail
+              label="Forensic reports"
+              value={dmarc.ruf.join(" · ") || "No ruf destination"}
+            />
+            <Detail
+              label="Failure options"
+              value={dmarc.fo.join(" · ") || "Receiver default"}
+            />
+          </dl>
+        ) : (
+          <EmptyFinding>
+            No DMARC policy was retained, so alignment and reporting settings
+            are unavailable.
+          </EmptyFinding>
+        )}
+      </DataDisclosure>
+      {result.mailSecurity.dkim.length > 0 ? (
+        <DataDisclosure
+          count={result.mailSecurity.dkim.length}
+          label="DKIM selector details"
+        >
           <div className="finding-list compact-finding-list">
-            {activeDkim.map((finding) => (
+            {result.mailSecurity.dkim.map((finding) => (
               <div className="data-row" key={finding.query}>
                 <div>
                   <strong>{finding.selector}</strong>
-                  <span>{finding.provider ?? "Provider not catalogued"}</span>
+                  <span>
+                    {finding.provider ?? "Provider not catalogued"} ·{" "}
+                    {finding.revoked ? "revoked key" : "active public key"}
+                  </span>
+                  {finding.notes ? <small>{finding.notes}</small> : null}
                 </div>
                 <div>
-                  <span className="source-pill">{finding.keyType}</span>
+                  <span
+                    className={
+                      finding.revoked
+                        ? "source-pill source-pill-warn"
+                        : "source-pill"
+                    }
+                  >
+                    {finding.keyType}
+                  </span>
                   <small>
-                    {finding.keyLength ? `${finding.keyLength}-bit key` : "Key length unavailable"}
+                    {[
+                      finding.keyLength
+                        ? `${finding.keyLength}-bit key`
+                        : "length unavailable",
+                      finding.hashAlgorithms.join("/"),
+                      finding.serviceType,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
                   </small>
                 </div>
               </div>
@@ -885,6 +1104,48 @@ function EmailDnsPanel({
           </ol>
         </DataDisclosure>
       ) : null}
+      <DataDisclosure
+        count={spfMechanismCount(result)}
+        label="SPF authorization mechanisms"
+      >
+        <dl className="detail-grid">
+          <Detail
+            label="IPv4 ranges"
+            value={result.spfPosture.ip4.join(" · ") || "None retained"}
+          />
+          <Detail
+            label="IPv6 ranges"
+            value={result.spfPosture.ip6.join(" · ") || "None retained"}
+          />
+          <Detail
+            label="A mechanisms"
+            value={result.spfPosture.a.join(" · ") || "None retained"}
+          />
+          <Detail
+            label="MX mechanisms"
+            value={result.spfPosture.mx.join(" · ") || "None retained"}
+          />
+          <Detail
+            label="Exists mechanisms"
+            value={result.spfPosture.exists.join(" · ") || "None retained"}
+          />
+          <Detail
+            label="Redirect"
+            value={result.spfPosture.redirect ?? "No redirect"}
+          />
+          <Detail
+            label="PTR mechanism"
+            value={result.spfPosture.ptr ? "Published" : "Not published"}
+          />
+          <Detail
+            label="All policy"
+            value={result.spfPosture.allPolicy.replaceAll("_", " ")}
+          />
+        </dl>
+      </DataDisclosure>
+      <DataDisclosure count={dnsCoverage.length} label="DNS query coverage">
+        <DnsCoverageTable rows={dnsCoverage} />
+      </DataDisclosure>
       <DataDisclosure count={rawQueries.length} label="Raw DNS records">
         <RawDnsQueries queries={rawQueries} />
       </DataDisclosure>
@@ -946,6 +1207,36 @@ function RawDnsQueries({ queries }: { queries: DnsQueryResult[] }) {
   );
 }
 
+function DnsCoverageTable({
+  rows,
+}: {
+  rows: ReturnType<typeof summarizeDnsCoverage>;
+}) {
+  if (rows.length === 0) {
+    return <EmptyFinding>No DNS question coverage was retained.</EmptyFinding>;
+  }
+  return (
+    <div className="coverage-table" role="table" aria-label="DNS query coverage">
+      <div className="coverage-table-row coverage-table-heading" role="row">
+        <span role="columnheader">Type</span>
+        <span role="columnheader">Owners checked</span>
+        <span role="columnheader">Owners answered</span>
+        <span role="columnheader">Answers</span>
+        <span role="columnheader">Authority proof</span>
+      </div>
+      {rows.map((row) => (
+        <div className="coverage-table-row" key={row.type} role="row">
+          <strong role="cell">{row.type}</strong>
+          <span role="cell">{row.attemptedOwners}</span>
+          <span role="cell">{row.answeredOwners}</span>
+          <span role="cell">{row.answerRecords}</span>
+          <span role="cell">{row.authorityRecords}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function PassiveDnsDisclosure({ result }: { result: ReconResult }) {
   const history = result.publicIntelligence.passiveDns ?? [];
   return (
@@ -1000,6 +1291,10 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
     result && result.schemaVersion >= 4
       ? result.publicIntelligence.historicalUrls
       : [];
+  const scriptHosts =
+    result && web
+      ? summarizeScriptHosts(web.scriptSources, result.checkedDomain)
+      : [];
   return (
     <>
       <PanelIntro
@@ -1024,6 +1319,30 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
               label="Page size read"
               value={`${Math.round(website.bytesRead / 1024)} KB`}
             />
+            <Detail
+              label="Content type"
+              value={website.contentType ?? "Unavailable"}
+            />
+            <Detail
+              label="Embedded resources"
+              value={String(website.embeddedResourceCount)}
+            />
+            <Detail
+              label="Inline scripts"
+              value={String(website.inlineScriptCount)}
+            />
+            <Detail
+              label="External script sources"
+              value={String(website.scriptSourceCount)}
+            />
+            <Detail
+              label="Favicon fingerprint"
+              value={
+                web?.faviconHash === null || web?.faviconHash === undefined
+                  ? "Not retained"
+                  : String(web.faviconHash)
+              }
+            />
             <Detail label="Scanned at" value={formatTimestamp(website.scannedAt)} />
           </dl>
           {website.redirects.length > 0 ? (
@@ -1046,38 +1365,89 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
         <EmptyFinding>No website scan is stored for this domain.</EmptyFinding>
       )}
       {web ? (
-        <div className="data-disclosure-grid">
-          <DataDisclosure count={web.apiEndpoints.length} label="API endpoints">
-            <StringList values={web.apiEndpoints} />
-          </DataDisclosure>
-          <DataDisclosure count={web.scriptSources.length} label="Script sources">
-            <StringList values={web.scriptSources} />
-          </DataDisclosure>
-          <DataDisclosure count={web.cookieNames.length} label="Cookie names">
-            <StringList values={web.cookieNames} />
-          </DataDisclosure>
-          <DataDisclosure
-            count={Object.keys(web.headers).length}
-            label="Response headers"
-          >
-            <KeyValueList values={web.headers} />
-          </DataDisclosure>
-          <DataDisclosure count={web.robotsPaths.length} label="Robots.txt paths">
-            <StringList values={web.robotsPaths} />
-          </DataDisclosure>
-          <DataDisclosure count={web.sitemapUrls.length} label="Sitemap URLs">
-            <StringList values={web.sitemapUrls} />
-          </DataDisclosure>
-          <DataDisclosure count={web.hreflangs.length} label="Language variants">
-            <StringList values={web.hreflangs} />
-          </DataDisclosure>
-          <DataDisclosure
-            count={Object.keys(web.metadata).length}
-            label="Page metadata"
-          >
-            <KeyValueList values={web.metadata} />
-          </DataDisclosure>
-        </div>
+        <>
+          <div className="evidence-group">
+            <SectionTitle title="Site architecture and markets" />
+            <div className="website-signal-grid">
+              <article>
+                <span>Indexed URLs</span>
+                <strong>{web.sitemapUrls.length}</strong>
+                <small>URLs declared in public sitemaps</small>
+              </article>
+              <article>
+                <span>Language variants</span>
+                <strong>{web.hreflangs.length}</strong>
+                <small>Published hreflang targets</small>
+              </article>
+              <article>
+                <span>API surfaces</span>
+                <strong>{web.apiEndpoints.length}</strong>
+                <small>Endpoint-like URLs found in public content</small>
+              </article>
+              <article>
+                <span>Third-party script hosts</span>
+                <strong>
+                  {scriptHosts.filter((host) => !host.firstParty).length}
+                </strong>
+                <small>External hosts referenced by retained scripts</small>
+              </article>
+            </div>
+          </div>
+          <div className="data-disclosure-grid">
+            <DataDisclosure count={web.apiEndpoints.length} label="API endpoints">
+              <StringList values={web.apiEndpoints} />
+            </DataDisclosure>
+            <DataDisclosure count={scriptHosts.length} label="Script host summary">
+              {scriptHosts.length > 0 ? (
+                <div className="finding-list compact-finding-list">
+                  {scriptHosts.map((host) => (
+                    <div className="data-row" key={host.host}>
+                      <div>
+                        <strong>{host.host}</strong>
+                        <span>
+                          {host.references} retained script reference
+                          {host.references === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      <span className="source-pill">
+                        {host.firstParty ? "first party" : "third party"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyFinding>No valid script host was retained.</EmptyFinding>
+              )}
+            </DataDisclosure>
+            <DataDisclosure count={web.scriptSources.length} label="Script sources">
+              <StringList values={web.scriptSources} />
+            </DataDisclosure>
+            <DataDisclosure count={web.cookieNames.length} label="Cookie names">
+              <StringList values={web.cookieNames} />
+            </DataDisclosure>
+            <DataDisclosure
+              count={Object.keys(web.headers).length}
+              label="Response headers"
+            >
+              <KeyValueList values={web.headers} />
+            </DataDisclosure>
+            <DataDisclosure count={web.robotsPaths.length} label="Robots.txt paths">
+              <StringList values={web.robotsPaths} />
+            </DataDisclosure>
+            <DataDisclosure count={web.sitemapUrls.length} label="Sitemap URLs">
+              <StringList values={web.sitemapUrls} />
+            </DataDisclosure>
+            <DataDisclosure count={web.hreflangs.length} label="Language variants">
+              <StringList values={web.hreflangs} />
+            </DataDisclosure>
+            <DataDisclosure
+              count={Object.keys(web.metadata).length}
+              label="Page metadata"
+            >
+              <KeyValueList values={web.metadata} />
+            </DataDisclosure>
+          </div>
+        </>
       ) : null}
       <div className="evidence-group">
         <SectionTitle count={history.length} title="Archived public URLs" />
@@ -1231,7 +1601,9 @@ function ChangesPanel({
     result && result.schemaVersion >= 4 ? result : null;
   const changes = current?.changes ?? [];
   const warnings = result?.warnings ?? [];
+  const warningGroups = groupWarnings(warnings);
   const unknowns = current?.publicIntelligence.unknownFingerprints ?? [];
+  const changeHistory = current?.publicIntelligence.changeHistory ?? [];
   return (
     <>
       <PanelIntro
@@ -1249,7 +1621,10 @@ function ChangesPanel({
           label="Last successful check"
           value={formatTimestamp(domain.lastSuccessAt)}
         />
-        <Detail label="Completed checks" value={String(domain.lookupCount)} />
+        <Detail
+          label="Public DNS questions"
+          value={String(domain.lookupCount)}
+        />
         {result ? (
           <>
             <Detail label="Result captured" value={formatTimestamp(result.checkedAt)} />
@@ -1257,20 +1632,41 @@ function ChangesPanel({
           </>
         ) : null}
       </dl>
+      {result && result.schemaVersion < 6 ? (
+        <div className="report-generation-note">
+          <strong>Older reporting generation</strong>
+          <span>
+            This result can be read, but its changes do not distinguish source
+            outages from confirmed removals. Recheck for the current trust
+            model.
+          </span>
+        </div>
+      ) : null}
       <div className="context-grid">
-        <ContextList
-          empty="No difference from the previous completed scan was recorded."
-          items={changes.map((change) => change.description)}
-          label="Changes since the last scan"
-          tone="change"
-        />
-        <ContextList
-          empty="No scan caveat was recorded."
-          items={warnings}
-          label="Scan notes and limits"
-          tone="warning"
-        />
+        <ChangeList changes={changes} />
+        <WarningGroups groups={warningGroups} />
       </div>
+      {changeHistory.length > 0 ? (
+        <DataDisclosure
+          count={changeHistory.length}
+          label="Complete saved change timeline"
+        >
+          <div className="finding-list compact-finding-list">
+            {changeHistory.map((change, index) => (
+              <div
+                className="data-row"
+                key={`${change.currentCheckId}-${change.changeType}-${index}`}
+              >
+                <div>
+                  <strong>{change.description}</strong>
+                  <span>{formatTimestamp(change.detectedAt)}</span>
+                </div>
+                <span className="source-pill">{change.changeType}</span>
+              </div>
+            ))}
+          </div>
+        </DataDisclosure>
+      ) : null}
       {current ? (
         <>
           <div className="evidence-group">
@@ -1314,7 +1710,32 @@ function ChangesPanel({
               <article className="finding-card">
                 <span className="eyebrow">Technical maturity</span>
                 <h5>{current.maturityAssessment.overallMaturity}</h5>
-                <p>{current.maturityAssessment.signals.join(" ") || "No maturity signal."}</p>
+                <dl className="mini-fact-list">
+                  <Detail
+                    label="DNS"
+                    value={current.maturityAssessment.dnsMaturity}
+                  />
+                  <Detail
+                    label="Hosting"
+                    value={current.maturityAssessment.hostingMaturity}
+                  />
+                  <Detail
+                    label="Email"
+                    value={current.maturityAssessment.emailMaturity}
+                  />
+                  <Detail
+                    label="Security"
+                    value={current.maturityAssessment.securityMaturity}
+                  />
+                  <Detail
+                    label="DevOps"
+                    value={current.maturityAssessment.devopsMaturity}
+                  />
+                </dl>
+                <p>
+                  {current.maturityAssessment.signals.join(" ") ||
+                    "No maturity signal."}
+                </p>
                 <small>
                   Directional assessment from the public technical footprint, not
                   a verified statement from the company.
@@ -1331,9 +1752,31 @@ function ChangesPanel({
                     .filter(Boolean)
                     .join(" · ") || "No business profile signal."}
                 </p>
+                <dl className="mini-fact-list">
+                  <Detail
+                    label="Technical footprint"
+                    value={current.businessProfile.techSophistication}
+                  />
+                  <Detail
+                    label="Hiring signal"
+                    value={current.businessProfile.hiringStatus}
+                  />
+                  <Detail
+                    label="Target variants"
+                    value={String(current.businessProfile.targetMarkets.length)}
+                  />
+                  <Detail
+                    label="Key vendors"
+                    value={String(current.businessProfile.keyVendors.length)}
+                  />
+                </dl>
+                {current.businessProfile.keyVendors.length > 0 ? (
+                  <p>{current.businessProfile.keyVendors.join(" · ")}</p>
+                ) : null}
                 <small>
-                  Conservative synthesis of co-occurring providers and public
-                  infrastructure.
+                  Indicative synthesis of co-occurring public evidence. “Not
+                  detected” means the scanner found no supporting signal; it is
+                  not proof that the company lacks the capability.
                 </small>
               </article>
             </div>
@@ -1371,28 +1814,75 @@ function ChangesPanel({
   );
 }
 
-function ContextList({
-  empty,
-  items,
-  label,
-  tone,
+function ChangeList({ changes }: { changes: ReconResult["changes"] }) {
+  return (
+    <div className="context-card context-card-change">
+      <h5>Changes since the last comparable scan</h5>
+      {changes.length > 0 ? (
+        <div className="change-list">
+          {changes.map((change, index) => (
+            <article
+              key={`${change.entityId ?? change.description}-${index}`}
+            >
+              <div>
+                <span className="source-pill">{change.changeType}</span>
+                <span
+                  className={
+                    change.state === "comparison_withheld"
+                      ? "source-pill source-pill-warn"
+                      : "source-pill"
+                  }
+                >
+                  {change.state?.replaceAll("_", " ") ?? "changed"}
+                </span>
+                {change.confidence ? (
+                  <span className="source-pill">{change.confidence}</span>
+                ) : null}
+              </div>
+              <p>{change.description}</p>
+              {change.before !== undefined || change.after !== undefined ? (
+                <small>
+                  Before: {change.before || "not observed"} · After:{" "}
+                  {change.after || "not observed"}
+                </small>
+              ) : null}
+            </article>
+          ))}
+        </div>
+      ) : (
+        <p>No difference from the previous comparable scan was recorded.</p>
+      )}
+    </div>
+  );
+}
+
+function WarningGroups({
+  groups,
 }: {
-  empty: string;
-  items: string[];
-  label: string;
-  tone: "change" | "warning";
+  groups: ReturnType<typeof groupWarnings>;
 }) {
   return (
-    <div className={`context-card context-card-${tone}`}>
-      <h5>{label}</h5>
-      {items.length > 0 ? (
-        <ul>
-          {items.map((item, index) => (
-            <li key={`${item}-${index}`}>{item}</li>
+    <div className="context-card context-card-warning">
+      <h5>Scan notes, grouped by impact</h5>
+      {groups.length > 0 ? (
+        <div className="warning-group-list">
+          {groups.map((group) => (
+            <details key={group.category}>
+              <summary>
+                <span>{group.label}</span>
+                <strong>{group.items.length}</strong>
+              </summary>
+              <p>{group.impact}</p>
+              <ul>
+                {group.items.map((item) => (
+                  <li key={item.message}>{item.message}</li>
+                ))}
+              </ul>
+            </details>
           ))}
-        </ul>
+        </div>
       ) : (
-        <p>{empty}</p>
+        <p>No scan caveat was recorded.</p>
       )}
     </div>
   );
@@ -1445,11 +1935,18 @@ function ToolList({
                       <div>
                         <span className="source-pill">{normalized.signal}</span>
                         <span className="source-pill">
+                          {normalized.recordType}
+                        </span>
+                        <span className="source-pill">
                           {normalized.confidence}
                         </span>
                       </div>
                       <code>{normalized.value}</code>
                       <p>{normalized.meaning}</p>
+                      {normalized.match &&
+                      normalized.match !== normalized.value ? (
+                        <small>Matched rule: {normalized.match}</small>
+                      ) : null}
                       {normalized.query ? (
                         <small>Observed at: {normalized.query}</small>
                       ) : null}
@@ -1599,25 +2096,31 @@ function normalizeEvidence(
   evidence: SpfEvidence | TechnologyEvidence,
 ): {
   confidence: string;
+  match: string;
   meaning: string;
   query: string;
+  recordType: string;
   signal: string;
   value: string;
 } {
   if ("signal" in evidence) {
     return {
       confidence: evidence.confidence,
+      match: evidence.match,
       meaning: evidence.meaning,
       query: evidence.query,
+      recordType: evidence.recordType,
       signal: evidence.signal.replaceAll("-", " "),
       value: evidence.value,
     };
   }
   return {
     confidence: "confirmed",
+    match: evidence.targetDomain,
     meaning:
       "This provider appears in the recursively resolved SPF authorization path.",
     query: evidence.sourceDomain,
+    recordType: "TXT",
     signal: evidence.mechanism,
     value: evidence.targetDomain,
   };
@@ -1625,13 +2128,13 @@ function normalizeEvidence(
 
 function pathMeaning(status: number): string {
   if (status >= 200 && status < 300) {
-    return "The server returned public content at this path.";
+    return "The server returned distinct public content at this path.";
   }
   if (status === 401) {
-    return "The path exists and requested authentication.";
+    return "The request triggered an authentication response. This is a lead, not proof that the resource exists.";
   }
   if (status === 403) {
-    return "The path responded but denied this request.";
+    return "The request triggered an access-control or WAF response. This is a blocked probe signal, not confirmed exposure.";
   }
   if (status >= 300 && status < 400) {
     return "The path redirected to another location.";
@@ -1639,6 +2142,38 @@ function pathMeaning(status: number): string {
   if (status === 404) return "The path was not found.";
   if (status >= 500) return "The server returned an error for this path.";
   return "The public server returned this HTTP response.";
+}
+
+function uniqueDnsQueries(queries: DnsQueryResult[]): DnsQueryResult[] {
+  const seen = new Set<string>();
+  return queries.filter((query) => {
+    const key = `${query.type}:${query.name}:${query.responseCode}:${query.records
+      .map((record) => `${record.type}:${record.data}`)
+      .join("|")}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function spfMechanismCount(result: ReconResult): number {
+  return (
+    result.spfPosture.a.length +
+    result.spfPosture.exists.length +
+    result.spfPosture.ip4.length +
+    result.spfPosture.ip6.length +
+    result.spfPosture.mx.length +
+    Number(result.spfPosture.ptr) +
+    Number(Boolean(result.spfPosture.redirect)) +
+    Number(result.spfPosture.allPolicy !== "missing")
+  );
+}
+
+function gradeTone(grade: Grade): "bad" | "good" | "neutral" | "warn" {
+  if (grade === "A") return "good";
+  if (grade === "B") return "neutral";
+  if (grade === "C") return "warn";
+  return "bad";
 }
 
 function formatDateShort(value: string | null | undefined): string {

@@ -92,6 +92,10 @@ function mergeIntelligence(
       fragments.flatMap((item) => item?.certificates ?? []),
       (item) => `${item.source}:${item.subject}:${item.expiresAt}`,
     ),
+    changeHistory: dedupe(
+      fragments.flatMap((item) => item?.changeHistory ?? []),
+      (item) => `${item.currentCheckId}:${item.changeType}:${item.description}`,
+    ),
     historicalUrls: dedupe(
       fragments.flatMap((item) => item?.historicalUrls ?? []),
       (item) => item.url,
@@ -597,9 +601,13 @@ function buildBusinessProfile(
     hiringStatus:
       ids.has("greenhouse") || ids.has("lever") || categories.has("HR & recruiting")
         ? "Hiring infrastructure detected"
-        : "No ATS signal observed",
+        : "No ATS signal detected in scanned evidence",
     keyVendors: technologies
-      .filter((technology) => technology.category !== "Security")
+      .filter(
+        (technology) =>
+          technology.category !== "Security" &&
+          technology.homepage !== null,
+      )
       .slice(0, 12)
       .map((technology) => technology.name),
     targetMarkets: intelligence.web.hreflangs,
@@ -665,6 +673,12 @@ function buildMaturityAssessment(
   const overallMaturity =
     emailMaturity === "enterprise" && securityMaturity === "mature"
       ? "enterprise"
+      : technologies.filter(
+            (technology) =>
+              technology.category !== "Security" &&
+              technology.homepage !== null,
+          ).length >= 20
+        ? "growth"
       : hostingMaturity === "cloud-native" && securityMaturity !== "none"
         ? "growth"
         : hostingMaturity === "cloud-native"

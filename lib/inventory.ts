@@ -68,6 +68,7 @@ export type DomainInventoryItem = {
 };
 
 export type InventoryResponse = {
+  canReviewLearning: boolean;
   domains: DomainInventoryItem[];
   summary: {
     domainCount: number;
@@ -78,34 +79,58 @@ export type InventoryResponse = {
   };
 };
 
-export async function listInventory(): Promise<InventoryResponse> {
+export async function listInventory(
+  userId: string | null = null,
+  canReviewLearning = false,
+): Promise<InventoryResponse> {
   await ensureSchema();
   const d1 = getD1();
-  const domainResult = await d1
-    .prepare(
-      `
+  const domainQuery = userId
+    ? d1
+        .prepare(
+          `
         SELECT
-          id, name, spf_record, status, added_at, last_checked_at,
-          last_success_at, last_error, lookup_count, tool_count,
-          warning_count, latest_result_json
-        FROM domains
+          d.id, d.name, d.spf_record, d.status, d.added_at, d.last_checked_at,
+          d.last_success_at, d.last_error, d.lookup_count, d.tool_count,
+          d.warning_count, d.latest_result_json
+        FROM user_domains ud
+        INNER JOIN domains d ON d.id = ud.domain_id
+        WHERE ud.user_id = ?1
         ORDER BY
-          CASE WHEN last_checked_at IS NULL THEN 1 ELSE 0 END,
-          last_checked_at DESC,
-          name ASC
+          CASE WHEN d.last_checked_at IS NULL THEN 1 ELSE 0 END,
+          d.last_checked_at DESC,
+          d.name ASC
         LIMIT 250
       `,
-    )
-    .all<DomainRow>();
-  const learningCount = await d1
-    .prepare(
-      "SELECT COUNT(*) AS count FROM fingerprint_observations WHERE status = 'observed'",
-    )
-    .first<{ count: number }>();
+        )
+        .bind(userId)
+    : d1.prepare(
+        `
+          SELECT
+            id, name, spf_record, status, added_at, last_checked_at,
+            last_success_at, last_error, lookup_count, tool_count,
+            warning_count, latest_result_json
+          FROM domains
+          ORDER BY
+            CASE WHEN last_checked_at IS NULL THEN 1 ELSE 0 END,
+            last_checked_at DESC,
+            name ASC
+          LIMIT 250
+        `,
+      );
+  const domainResult = await domainQuery.all<DomainRow>();
+  const learningCount = canReviewLearning
+    ? await d1
+        .prepare(
+          "SELECT COUNT(*) AS count FROM fingerprint_observations WHERE status = 'observed'",
+        )
+        .first<{ count: number }>()
+    : null;
 
   const domainRows = domainResult.results;
   if (domainRows.length === 0) {
     return {
+      canReviewLearning,
       domains: [],
       summary: {
         domainCount: 0,
@@ -180,6 +205,7 @@ export async function listInventory(): Promise<InventoryResponse> {
   );
 
   return {
+    canReviewLearning,
     domains,
     summary: {
       domainCount: domains.length,
@@ -222,6 +248,12 @@ export async function saveReconResult(
     )
     .bind(domainId)
     .first<{ id: string; result_json: string }>();
+  const scanOwner = scanId
+    ? await d1
+        .prepare("SELECT user_id FROM recon_scans WHERE id = ?1")
+        .bind(scanId)
+        .first<{ user_id: string | null }>()
+    : null;
   resolution.changes = detectChanges(
     parseJson<ReconResult | null>(previousCheck?.result_json ?? null, null),
     resolution,
@@ -303,6 +335,23 @@ export async function saveReconResult(
     );
   }
 
+  if (scanOwner?.user_id) {
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO user_domains (
+              user_id, domain_id, first_requested_at, last_requested_at
+            )
+            VALUES (?1, ?2, ?3, ?3)
+            ON CONFLICT(user_id, domain_id) DO UPDATE SET
+              last_requested_at = excluded.last_requested_at
+          `,
+        )
+        .bind(scanOwner.user_id, domainId, now),
+    );
+  }
+
   if (successfulLookup) {
     statements.push(
       d1
@@ -343,7 +392,7 @@ export async function saveReconResult(
   }
 
   await d1.batch(statements);
-  const inventory = await listInventory();
+  const inventory = await listInventory(scanOwner?.user_id ?? null);
   const saved = inventory.domains.find((domain) => domain.id === domainId);
   if (!saved) {
     throw new Error(

@@ -4,18 +4,14 @@ export type ReconStatus = "error" | "healthy" | "warning";
 
 export type Confidence = "confirmed" | "strong" | "indicative";
 
-export type Severity =
-  | "critical"
-  | "high"
-  | "informational"
-  | "low"
-  | "medium";
+export type Severity = "critical" | "high" | "informational" | "low" | "medium";
 
 export type TechnologyCategory =
   | "A/B testing"
   | "Advertising"
   | "Analytics"
   | "Authentication"
+  | "B2B identity & visitor tracking"
   | "Blog"
   | "CDN"
   | "Certificate authority"
@@ -60,6 +56,7 @@ export const TECHNOLOGY_CATEGORIES = [
   "A/B testing",
   "Advertising",
   "Analytics",
+  "B2B identity & visitor tracking",
   "Authentication",
   "Blog",
   "CDN",
@@ -141,6 +138,7 @@ export type TechnologyEvidence = {
     | "error-page"
     | "favicon-hash"
     | "header"
+    | "identity-tool"
     | "inline-script"
     | "ip"
     | "ipv6"
@@ -387,6 +385,14 @@ export type TechnologyHistoryRecord = {
   technologyName: string;
 };
 
+export type DomainChangeHistoryRecord = {
+  changeType: DomainChange["changeType"];
+  currentCheckId: string;
+  description: string;
+  detectedAt: string;
+  previousCheckId: string | null;
+};
+
 export type WhoisRecord = {
   createdAt: string | null;
   expiresAt: string | null;
@@ -432,6 +438,7 @@ export type UnknownFingerprint = {
 export type PublicIntelligence = {
   asns: AsnRecord[];
   certificates: CertificateRecord[];
+  changeHistory?: DomainChangeHistoryRecord[];
   historicalUrls: HistoricalUrl[];
   passiveDns?: PassiveDnsHistoryRecord[];
   packages: PackageRecord[];
@@ -472,18 +479,25 @@ export type MaturityAssessment = {
   emailMaturity: "basic" | "enterprise" | "legacy" | "standard";
   hostingMaturity: "cloud" | "cloud-native" | "legacy" | "traditional";
   overallMaturity:
-    | "enterprise"
-    | "growth"
-    | "legacy"
-    | "small-business"
-    | "startup";
+    "enterprise" | "growth" | "legacy" | "small-business" | "startup";
   securityMaturity: "basic" | "developing" | "mature" | "none";
   signals: string[];
 };
 
 export type DomainChange = {
-  changeType: "dns" | "posture" | "subdomain" | "technology";
+  after?: string | null;
+  before?: string | null;
+  changeType: "coverage" | "dns" | "posture" | "subdomain" | "technology";
+  confidence?: Confidence;
   description: string;
+  entityId?: string;
+  entityName?: string;
+  observedAt?: string;
+  state?:
+    | "appeared"
+    | "changed"
+    | "comparison_withheld"
+    | "no_longer_observed";
 };
 
 export type WebsiteScanReport = {
@@ -515,7 +529,7 @@ export type ReconResult = {
   maturityAssessment: MaturityAssessment;
   publicIntelligence: PublicIntelligence;
   records: ReconRecords;
-  schemaVersion: 2 | 3 | 4 | 5;
+  schemaVersion: 2 | 3 | 4 | 5 | 6;
   securityPosture: SecurityPosture;
   spf: SpfResolution;
   spfPosture: SpfPosture;
@@ -594,12 +608,15 @@ export type ReconStageResult = {
 };
 
 export type ReconScanSession = {
+  apiKeyId?: string | null;
   completedStages: ReconStageId[];
   domain: string;
   id: string;
+  requestedVia?: "api" | "web";
   result: ReconResult | null;
   stageResults: Partial<Record<ReconStageId, ReconStageResult>>;
   startedAt: number;
-  status: "complete" | "failed" | "running";
+  status: "complete" | "failed" | "finalizing" | "running";
   updatedAt: number;
+  userId?: string | null;
 };

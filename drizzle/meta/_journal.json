@@ -36,6 +36,20 @@
       "when": 1785164484290,
       "tag": "0004_colossal_human_torch",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1785170772691,
+      "tag": "0005_skinny_spot",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1785175052281,
+      "tag": "0006_curly_pete_wisdom",
+      "breakpoints": true
     }
   ]
 }

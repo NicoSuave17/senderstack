@@ -187,6 +187,7 @@ export async function POST(request: Request): Promise<Response> {
         JSON.stringify({
           event: "domain_recon_failed",
           message: errorMessage(error),
+          stack: error instanceof Error ? error.stack : null,
         }),
       );
     }

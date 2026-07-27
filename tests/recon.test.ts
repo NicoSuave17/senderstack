@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { DnsClient } from "../lib/recon/dns";
+import { detectChanges } from "../lib/recon/changes";
 import { parseDkimFinding } from "../lib/recon/parsers";
 import { CNAME_SUBDOMAINS, assembleReconResult, runReconStage } from "../lib/recon/stages";
-import { RECON_STAGE_IDS, type DnsRecordType, type ReconStageResult } from "../lib/recon/types";
+import {
+  RECON_STAGE_IDS,
+  type DnsRecordType,
+  type ReconResult,
+  type ReconStageResult,
+} from "../lib/recon/types";
 import { analyzeWebsiteHtml, scanWebsite } from "../lib/web/scanner";
 
 const TYPE_CODES: Record<DnsRecordType, number> = {
@@ -331,6 +337,19 @@ test("recognizes an empty DKIM public key as revoked, not active", () => {
   assert.equal(finding?.revoked, true);
   assert.equal(finding?.publicKey, null);
   assert.equal(finding?.keyLength, null);
+});
+
+test("skips change comparison for legacy saved results without recon fields", () => {
+  const legacy = {
+    checkedDomain: "acme.test",
+    status: "healthy",
+  } as unknown as ReconResult;
+  const current = {
+    checkedDomain: "acme.test",
+    schemaVersion: 4,
+  } as ReconResult;
+
+  assert.deepEqual(detectChanges(legacy, current), []);
 });
 
 function createDnsFetcher(

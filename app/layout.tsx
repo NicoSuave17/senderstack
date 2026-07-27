@@ -28,35 +28,35 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     metadataBase: new URL(origin),
     title: {
-      default: "SenderStack — SPF Technology Inventory",
+      default: "SenderStack — DNS Technology Intelligence",
       template: "%s · SenderStack",
     },
     description:
-      "Trace SPF records, identify authorized email tools, and keep a dated inventory for every domain.",
+      "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS and keep a dated evidence inventory.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       description:
-        "Trace SPF records, identify authorized email tools, and keep a dated inventory for every domain.",
+        "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS.",
       images: [
         {
-          alt: "SenderStack maps a domain to its authorized email providers.",
+          alt: "SenderStack maps a domain to technologies found in public DNS.",
           height: 941,
           url: socialImage,
           width: 1672,
         },
       ],
-      title: "SenderStack — See who can send for any domain",
+      title: "SenderStack — Reveal the stack behind any domain",
       type: "website",
     },
     twitter: {
       card: "summary_large_image",
       description:
-        "Trace SPF records, identify authorized email tools, and keep a dated inventory for every domain.",
+        "Identify a domain's email, infrastructure, SaaS, and security stack from public DNS.",
       images: [socialImage],
-      title: "SenderStack — See who can send for any domain",
+      title: "SenderStack — Reveal the stack behind any domain",
     },
   };
 }

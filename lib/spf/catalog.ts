@@ -2,6 +2,9 @@ export type ProviderCategory =
   | "CRM & marketing"
   | "Customer support"
   | "Email delivery"
+  | "Email hosting"
+  | "Email security"
+  | "Ecommerce"
   | "Productivity suite"
   | "Security & training";
 
@@ -192,6 +195,110 @@ export const PROVIDER_CATALOG: ProviderRule[] = [
     description: "Security awareness and simulated phishing email through KnowBe4.",
     homepage: "https://www.knowbe4.com/",
     patterns: ["_spf.psm.knowbe4.com", "spf.knowbe4.com"],
+  },
+  {
+    id: "shopify",
+    name: "Shopify",
+    category: "Ecommerce",
+    description: "Store-related email authorized through Shopify.",
+    homepage: "https://www.shopify.com/",
+    patterns: ["shops.shopify.com"],
+  },
+  {
+    id: "klaviyo",
+    name: "Klaviyo",
+    category: "CRM & marketing",
+    description: "Marketing and lifecycle email authorized through Klaviyo.",
+    homepage: "https://www.klaviyo.com/",
+    patterns: ["_spf.klaviyo.com", "spf.klaviyo.com"],
+  },
+  {
+    id: "zoho-mail",
+    name: "Zoho Mail",
+    category: "Email hosting",
+    description: "Business email delivered through Zoho Mail.",
+    homepage: "https://www.zoho.com/mail/",
+    patterns: ["zoho.com", "zohomail.com", "zohomail.eu", "zohomail.in"],
+  },
+  {
+    id: "proton-mail",
+    name: "Proton Mail",
+    category: "Email hosting",
+    description: "Encrypted business email delivered through Proton Mail.",
+    homepage: "https://proton.me/mail",
+    patterns: ["_spf.protonmail.ch", "_spf.protonmail.com"],
+  },
+  {
+    id: "fastmail",
+    name: "Fastmail",
+    category: "Email hosting",
+    description: "Business email delivered through Fastmail.",
+    homepage: "https://www.fastmail.com/",
+    patterns: ["spf.messagingengine.com", "messagingengine.com"],
+  },
+  {
+    id: "rackspace-email",
+    name: "Rackspace Email",
+    category: "Email hosting",
+    description: "Hosted business email delivered through Rackspace.",
+    homepage: "https://www.rackspace.com/applications/rackspace-email",
+    patterns: ["emailsrvr.com"],
+  },
+  {
+    id: "mimecast",
+    name: "Mimecast",
+    category: "Email security",
+    description: "Email security and delivery controls provided by Mimecast.",
+    homepage: "https://www.mimecast.com/",
+    patterns: ["_netblocks.mimecast.com", "spf.mimecast.com"],
+  },
+  {
+    id: "proofpoint",
+    name: "Proofpoint",
+    category: "Email security",
+    description: "Email security and delivery controls provided by Proofpoint.",
+    homepage: "https://www.proofpoint.com/",
+    patterns: ["pphosted.com", "_spf.pphosted.com"],
+  },
+  {
+    id: "mailerlite",
+    name: "MailerLite",
+    category: "CRM & marketing",
+    description: "Campaign email delivery through MailerLite.",
+    homepage: "https://www.mailerlite.com/",
+    patterns: ["_spf.mlsend.com", "spf.mlsend.com"],
+  },
+  {
+    id: "braze",
+    name: "Braze",
+    category: "CRM & marketing",
+    description: "Customer engagement email delivered through Braze.",
+    homepage: "https://www.braze.com/",
+    patterns: ["_spf.braze.com", "spf.braze.com"],
+  },
+  {
+    id: "freshdesk",
+    name: "Freshdesk",
+    category: "Customer support",
+    description: "Customer support email sent through Freshdesk.",
+    homepage: "https://www.freshworks.com/freshdesk/",
+    patterns: ["email.freshdesk.com", "spf.freshdesk.com"],
+  },
+  {
+    id: "intercom",
+    name: "Intercom",
+    category: "Customer support",
+    description: "Customer messaging email sent through Intercom.",
+    homepage: "https://www.intercom.com/",
+    patterns: ["spf.intercom.io", "_spf.intercom.io"],
+  },
+  {
+    id: "atlassian",
+    name: "Atlassian",
+    category: "Productivity suite",
+    description: "Product notifications sent through Atlassian.",
+    homepage: "https://www.atlassian.com/",
+    patterns: ["spf.atlassian.net", "_spf.atlassian.net"],
   },
 ];
 

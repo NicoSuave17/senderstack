@@ -2,6 +2,8 @@ import { env } from "cloudflare:workers";
 import { drizzle } from "drizzle-orm/d1";
 import * as schema from "./schema";
 
+let schemaReady: Promise<void> | null = null;
+
 export function getD1(): D1Database {
   if (!env.DB) {
     throw new Error(
@@ -17,6 +19,16 @@ export function getDb() {
 }
 
 export async function ensureSchema(): Promise<void> {
+  if (!schemaReady) {
+    schemaReady = initializeSchema().catch((error) => {
+      schemaReady = null;
+      throw error;
+    });
+  }
+  return schemaReady;
+}
+
+async function initializeSchema(): Promise<void> {
   const d1 = getD1();
   await d1.batch([
     d1.prepare(`
@@ -41,7 +53,8 @@ export async function ensureSchema(): Promise<void> {
         name TEXT NOT NULL,
         category TEXT NOT NULL,
         description TEXT NOT NULL,
-        homepage TEXT
+        homepage TEXT,
+        has_login INTEGER
       )
     `),
     d1.prepare(`
@@ -72,6 +85,17 @@ export async function ensureSchema(): Promise<void> {
         FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
       )
     `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS recon_scans (
+        id TEXT PRIMARY KEY NOT NULL,
+        domain TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'running',
+        stage_results_json TEXT NOT NULL DEFAULT '{}',
+        result_json TEXT,
+        started_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      )
+    `),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS domains_last_checked_idx ON domains(last_checked_at)",
     ),
@@ -81,5 +105,17 @@ export async function ensureSchema(): Promise<void> {
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS checks_domain_checked_idx ON checks(domain_id, checked_at)",
     ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS recon_scans_updated_idx ON recon_scans(updated_at)",
+    ),
   ]);
+
+  const toolColumns = await d1
+    .prepare("PRAGMA table_info(tools)")
+    .all<{ name: string }>();
+  if (!toolColumns.results.some((column) => column.name === "has_login")) {
+    await d1
+      .prepare("ALTER TABLE tools ADD COLUMN has_login INTEGER")
+      .run();
+  }
 }

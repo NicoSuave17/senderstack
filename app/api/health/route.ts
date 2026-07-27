@@ -13,7 +13,7 @@ export async function GET(): Promise<Response> {
       {
         database: "connected",
         domainCount: result?.domain_count ?? 0,
-        service: "spf-inventory",
+        service: "dns-intelligence",
         status: "ok",
       },
       { headers: { "cache-control": "no-store" } },
@@ -28,7 +28,7 @@ export async function GET(): Promise<Response> {
     return Response.json(
       {
         database: "unavailable",
-        service: "spf-inventory",
+        service: "dns-intelligence",
         status: "error",
       },
       { status: 503 },

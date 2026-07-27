@@ -1,6 +1,11 @@
 import { ensureSchema, getD1 } from "@/db";
-import type { DetectedProvider, SpfEvidence } from "@/lib/spf/catalog";
+import type { SpfEvidence } from "@/lib/spf/catalog";
 import type { SpfResolution } from "@/lib/spf/resolver";
+import type {
+  DetectedTechnology,
+  ReconResult,
+  TechnologyEvidence,
+} from "@/lib/recon/types";
 
 type DomainRow = {
   added_at: number;
@@ -23,6 +28,7 @@ type ToolRow = {
   domain_id: string;
   evidence_json: string;
   first_seen_at: number;
+  has_login: number | null;
   homepage: string | null;
   id: string;
   last_seen_at: number;
@@ -32,8 +38,9 @@ type ToolRow = {
 export type InventoryTool = {
   category: string;
   description: string;
-  evidence: SpfEvidence[];
+  evidence: Array<SpfEvidence | TechnologyEvidence>;
   firstSeenAt: string;
+  hasLogin: boolean | null;
   homepage: string | null;
   id: string;
   lastSeenAt: string;
@@ -46,7 +53,7 @@ export type DomainInventoryItem = {
   lastCheckedAt: string | null;
   lastError: string | null;
   lastSuccessAt: string | null;
-  latestResult: SpfResolution | null;
+  latestResult: ReconResult | SpfResolution | null;
   lookupCount: number;
   name: string;
   spfRecord: string | null;
@@ -105,7 +112,7 @@ export async function listInventory(): Promise<InventoryResponse> {
       `
         SELECT
           dt.domain_id, dt.evidence_json, dt.first_seen_at, dt.last_seen_at,
-          t.id, t.name, t.category, t.description, t.homepage
+          t.id, t.name, t.category, t.description, t.homepage, t.has_login
         FROM domain_tools dt
         INNER JOIN tools t ON t.id = dt.tool_id
         WHERE dt.active = 1 AND dt.domain_id IN (${placeholders})
@@ -121,8 +128,13 @@ export async function listInventory(): Promise<InventoryResponse> {
     current.push({
       category: tool.category,
       description: tool.description,
-      evidence: parseJson<SpfEvidence[]>(tool.evidence_json, []),
+      evidence: parseJson<Array<SpfEvidence | TechnologyEvidence>>(
+        tool.evidence_json,
+        [],
+      ),
       firstSeenAt: toIso(tool.first_seen_at) as string,
+      hasLogin:
+        tool.has_login === null ? null : Boolean(tool.has_login),
       homepage: tool.homepage,
       id: tool.id,
       lastSeenAt: toIso(tool.last_seen_at) as string,
@@ -137,7 +149,7 @@ export async function listInventory(): Promise<InventoryResponse> {
     lastCheckedAt: toIso(row.last_checked_at),
     lastError: row.last_error,
     lastSuccessAt: toIso(row.last_success_at),
-    latestResult: parseJson<SpfResolution | null>(
+    latestResult: parseJson<ReconResult | SpfResolution | null>(
       row.latest_result_json,
       null,
     ),
@@ -170,9 +182,10 @@ export async function listInventory(): Promise<InventoryResponse> {
   };
 }
 
-export async function saveResolution(
-  resolution: SpfResolution,
+export async function saveReconResult(
+  resolution: ReconResult,
   durationMs: number,
+  scanId?: string,
 ): Promise<DomainInventoryItem> {
   await ensureSchema();
   const d1 = getD1();
@@ -206,7 +219,7 @@ export async function saveResolution(
         domainId,
         now,
         resolution.status,
-        resolution.rootRecord,
+        resolution.spf.rootRecord,
         resolution.lookupCount,
         durationMs,
         resolution.error,
@@ -230,18 +243,32 @@ export async function saveResolution(
         `,
       )
       .bind(
-        resolution.rootRecord,
+        resolution.spf.rootRecord,
         resolution.status,
         now,
         successfulLookup ? 1 : 0,
         resolution.error,
         resolution.lookupCount,
-        resolution.providers.length,
+        resolution.technologies.length,
         resolution.warnings.length,
         resultJson,
         domainId,
       ),
   ];
+
+  if (scanId) {
+    statements.push(
+      d1
+        .prepare(
+          `
+            UPDATE recon_scans
+            SET status = 'complete', result_json = ?1, updated_at = ?2
+            WHERE id = ?3 AND domain = ?4
+          `,
+        )
+        .bind(resultJson, now, scanId, resolution.checkedDomain),
+    );
+  }
 
   if (successfulLookup) {
     statements.push(
@@ -250,61 +277,108 @@ export async function saveResolution(
         .bind(domainId),
     );
 
-    for (const provider of resolution.providers) {
-      statements.push(...providerStatements(d1, domainId, provider, now));
-    }
+    statements.push(
+      ...technologyStatements(
+        d1,
+        domainId,
+        resolution.technologies,
+        now,
+      ),
+    );
   }
 
   await d1.batch(statements);
   const inventory = await listInventory();
   const saved = inventory.domains.find((domain) => domain.id === domainId);
   if (!saved) {
-    throw new Error("The completed SPF check could not be read back from storage.");
+    throw new Error(
+      "The completed DNS intelligence scan could not be read back from storage.",
+    );
   }
   return saved;
 }
 
-function providerStatements(
+function technologyStatements(
   d1: D1Database,
   domainId: string,
-  provider: DetectedProvider,
+  technologies: DetectedTechnology[],
   now: number,
 ): D1PreparedStatement[] {
-  return [
-    d1
-      .prepare(
-        `
-          INSERT INTO tools (id, name, category, description, homepage)
-          VALUES (?1, ?2, ?3, ?4, ?5)
-          ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            category = excluded.category,
-            description = excluded.description,
-            homepage = excluded.homepage
-        `,
-      )
-      .bind(
-        provider.id,
-        provider.name,
-        provider.category,
-        provider.description,
-        provider.homepage,
-      ),
-    d1
-      .prepare(
-        `
-          INSERT INTO domain_tools (
-            domain_id, tool_id, evidence_json, first_seen_at, last_seen_at, active
-          )
-          VALUES (?1, ?2, ?3, ?4, ?4, 1)
-          ON CONFLICT(domain_id, tool_id) DO UPDATE SET
-            evidence_json = excluded.evidence_json,
-            last_seen_at = excluded.last_seen_at,
-            active = 1
-        `,
-      )
-      .bind(domainId, provider.id, JSON.stringify(provider.evidence), now),
-  ];
+  const statements: D1PreparedStatement[] = [];
+
+  for (const chunk of chunks(technologies, 16)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, ?)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO tools (
+              id, name, category, description, homepage, has_login
+            )
+            VALUES ${values}
+            ON CONFLICT(id) DO UPDATE SET
+              name = excluded.name,
+              category = excluded.category,
+              description = excluded.description,
+              homepage = excluded.homepage,
+              has_login = excluded.has_login
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((technology) => [
+            technology.id,
+            technology.name,
+            technology.category,
+            technology.description,
+            technology.homepage,
+            technology.hasLogin === null
+              ? null
+              : technology.hasLogin
+                ? 1
+                : 0,
+          ]),
+        ),
+    );
+  }
+
+  for (const chunk of chunks(technologies, 20)) {
+    const values = chunk.map(() => "(?, ?, ?, ?, ?, 1)").join(", ");
+    statements.push(
+      d1
+        .prepare(
+          `
+            INSERT INTO domain_tools (
+              domain_id, tool_id, evidence_json, first_seen_at,
+              last_seen_at, active
+            )
+            VALUES ${values}
+            ON CONFLICT(domain_id, tool_id) DO UPDATE SET
+              evidence_json = excluded.evidence_json,
+              last_seen_at = excluded.last_seen_at,
+              active = 1
+          `,
+        )
+        .bind(
+          ...chunk.flatMap((technology) => [
+            domainId,
+            technology.id,
+            JSON.stringify(technology.evidence),
+            now,
+            now,
+          ]),
+        ),
+    );
+  }
+
+  return statements;
+}
+
+function chunks<T>(values: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let index = 0; index < values.length; index += size) {
+    result.push(values.slice(index, index + size));
+  }
+  return result;
 }
 
 async function stableDomainId(domain: string): Promise<string> {

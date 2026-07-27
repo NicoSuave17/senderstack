@@ -36,6 +36,7 @@ export const tools = sqliteTable("tools", {
   category: text("category").notNull(),
   description: text("description").notNull(),
   homepage: text("homepage"),
+  hasLogin: integer("has_login", { mode: "boolean" }),
 });
 
 export const domainTools = sqliteTable(
@@ -56,6 +57,20 @@ export const domainTools = sqliteTable(
     primaryKey({ columns: [table.domainId, table.toolId] }),
     index("domain_tools_domain_active_idx").on(table.domainId, table.active),
   ],
+);
+
+export const reconScans = sqliteTable(
+  "recon_scans",
+  {
+    id: text("id").primaryKey(),
+    domain: text("domain").notNull(),
+    status: text("status").notNull().default("running"),
+    stageResultsJson: text("stage_results_json").notNull().default("{}"),
+    resultJson: text("result_json"),
+    startedAt: integer("started_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+  },
+  (table) => [index("recon_scans_updated_idx").on(table.updatedAt)],
 );
 
 export const checks = sqliteTable(

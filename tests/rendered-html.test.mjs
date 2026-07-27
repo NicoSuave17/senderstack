@@ -13,9 +13,9 @@ test("production bundle contains the SenderStack product shell", async () => {
   assert.ok(dashboardAsset, "Expected a compiled SenderStack dashboard asset.");
 
   const bundle = await readFile(new URL(dashboardAsset, assetDirectory), "utf8");
-  assert.match(bundle, /See who is allowed to send for any domain\./);
+  assert.match(bundle, /Reveal the stack behind any domain\./);
   assert.match(bundle, /Domain inventory/);
-  assert.match(bundle, /Trace SPF/);
+  assert.match(bundle, /Scan DNS/);
   assert.doesNotMatch(bundle, /codex-preview|Your site is taking shape/i);
 });
 
@@ -24,9 +24,9 @@ test("production bundle includes health and metadata routes", async () => {
     new URL("dist/server/index.js", projectRoot),
     "utf8",
   );
-  assert.match(serverBundle, /SenderStack — SPF Technology Inventory/);
+  assert.match(serverBundle, /SenderStack — DNS Technology Intelligence/);
   assert.match(serverBundle, /database:\s*"connected"/);
-  assert.match(serverBundle, /service:\s*"spf-inventory"/);
+  assert.match(serverBundle, /service:\s*"dns-intelligence"/);
   assert.match(serverBundle, /x-forwarded-host/);
 });
 

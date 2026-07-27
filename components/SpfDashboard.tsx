@@ -4,7 +4,14 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type {
   DomainInventoryItem,
   InventoryResponse,
+  InventoryTool,
 } from "@/lib/inventory";
+import type { SpfEvidence } from "@/lib/spf/catalog";
+import type {
+  ReconResult,
+  ReconStageId,
+  TechnologyEvidence,
+} from "@/lib/recon/types";
 
 const EMPTY_INVENTORY: InventoryResponse = {
   domains: [],
@@ -16,9 +23,34 @@ const EMPTY_INVENTORY: InventoryResponse = {
   },
 };
 
+const STAGE_LABELS: Record<ReconStageId, string> = {
+  foundation: "Reading core DNS",
+  spf: "Tracing SPF senders",
+  mail: "Checking mail security",
+  "services-1": "Probing service aliases",
+  "services-2": "Mapping SaaS endpoints",
+  "services-3": "Inspecting infrastructure",
+  "services-4": "Finishing service discovery",
+};
+
 type Notice = {
   kind: "error" | "success";
   text: string;
+};
+
+type ScanProgress = {
+  percent: number;
+  stage: ReconStageId;
+};
+
+type ScanApiResponse = {
+  complete: boolean;
+  domain: DomainInventoryItem | null;
+  error?: string;
+  nextStage: ReconStageId | null;
+  progress: number;
+  scanId: string;
+  stage: ReconStageId | null;
 };
 
 export function SpfDashboard() {
@@ -28,6 +60,7 @@ export function SpfDashboard() {
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [checkingDomain, setCheckingDomain] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
   const refreshInventory = useCallback(async () => {
@@ -67,7 +100,11 @@ export function SpfDashboard() {
     return inventory.domains.filter(
       (domain) =>
         domain.name.includes(query) ||
-        domain.tools.some((tool) => tool.name.toLowerCase().includes(query)),
+        domain.tools.some(
+          (tool) =>
+            tool.name.toLowerCase().includes(query) ||
+            tool.category.toLowerCase().includes(query),
+        ),
     );
   }, [inventory.domains, search]);
 
@@ -77,29 +114,53 @@ export function SpfDashboard() {
 
     setNotice(null);
     setCheckingDomain(submitted);
+    setScanProgress({ percent: 2, stage: "foundation" });
     try {
-      const response = await fetch("/api/domains", {
-        body: JSON.stringify({ domain: submitted }),
-        headers: { "content-type": "application/json" },
-        method: "POST",
-      });
-      const payload = (await response.json()) as {
-        domain?: DomainInventoryItem;
-        error?: string;
-      };
+      let scanId: string | undefined;
+      let stage: ReconStageId | undefined = "foundation";
+      let checked: DomainInventoryItem | null = null;
 
-      if (!response.ok || !payload.domain) {
-        throw new Error(payload.error ?? "The SPF check could not be completed.");
+      while (stage) {
+        const activeStage = stage;
+        setScanProgress((current) => ({
+          percent: current?.percent ?? 2,
+          stage: activeStage,
+        }));
+        const response = await fetch("/api/domains", {
+          body: JSON.stringify({
+            domain: submitted,
+            scanId,
+            stage: activeStage,
+          }),
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        });
+        const payload = (await response.json()) as ScanApiResponse;
+        if (!response.ok) {
+          throw new Error(
+            payload.error ?? "The DNS intelligence scan could not be completed.",
+          );
+        }
+
+        scanId = payload.scanId;
+        checked = payload.domain;
+        if (payload.nextStage) {
+          setScanProgress({
+            percent: payload.progress,
+            stage: payload.nextStage,
+          });
+        }
+        stage = payload.nextStage ?? undefined;
+      }
+
+      if (!checked) {
+        throw new Error("The completed scan was not returned from storage.");
       }
 
       await refreshInventory();
       setDomainInput("");
-      const checked = payload.domain;
       setNotice({
-        kind:
-          checked.status === "error" || checked.status === "no_spf"
-            ? "error"
-            : "success",
+        kind: checked.status === "error" ? "error" : "success",
         text: noticeForDomain(checked),
       });
     } catch (error) {
@@ -108,10 +169,11 @@ export function SpfDashboard() {
         text:
           error instanceof Error
             ? error.message
-            : "The SPF check could not be completed.",
+            : "The DNS intelligence scan could not be completed.",
       });
     } finally {
       setCheckingDomain(null);
+      setScanProgress(null);
     }
   }
 
@@ -124,19 +186,19 @@ export function SpfDashboard() {
           </span>
           <span>SenderStack</span>
         </a>
-        <span className="header-note">SPF technology inventory</span>
+        <span className="header-note">DNS technology intelligence</span>
       </header>
 
       <section className="hero" id="top">
         <div className="hero-copy">
           <p className="eyebrow">
             <span className="eyebrow-dot" aria-hidden="true" />
-            DNS intelligence for email stacks
+            DNS-only domain reconnaissance
           </p>
-          <h1>See who is allowed to send for any domain.</h1>
+          <h1>Reveal the stack behind any domain.</h1>
           <p className="hero-description">
-            Trace every nested SPF include, identify the email tools behind it,
-            and keep a dated inventory that gets smarter each time you check.
+            Map email, infrastructure, SaaS aliases, certificate authorities,
+            and security posture from public DNS—without requesting the website.
           </p>
         </div>
 
@@ -169,15 +231,30 @@ export function SpfDashboard() {
                 disabled={!domainInput.trim() || checkingDomain !== null}
                 type="submit"
               >
-                {checkingDomain ? "Tracing…" : "Trace SPF"}
+                {checkingDomain ? "Scanning…" : "Scan DNS"}
                 <span aria-hidden="true">→</span>
               </button>
             </div>
           </form>
           <p className="scanner-hint">
-            Follows <code>include</code> and <code>redirect</code> records with
-            loop and lookup-limit checks.
+            Runs seven bounded stages across mail, security, infrastructure, and
+            curated subdomain aliases. Results are saved only after full coverage.
           </p>
+          {scanProgress ? (
+            <div
+              className="scan-progress"
+              aria-label={`Scan ${scanProgress.percent}% complete`}
+              role="status"
+            >
+              <div>
+                <span>{STAGE_LABELS[scanProgress.stage]}</span>
+                <strong>{scanProgress.percent}%</strong>
+              </div>
+              <span className="progress-track" aria-hidden="true">
+                <span style={{ width: `${Math.max(4, scanProgress.percent)}%` }} />
+              </span>
+            </div>
+          ) : null}
           {notice ? (
             <div
               className={`notice notice-${notice.kind}`}
@@ -213,7 +290,7 @@ export function SpfDashboard() {
               <input
                 id="inventory-search"
                 onChange={(event) => setSearch(event.target.value)}
-                placeholder="Search domains or tools"
+                placeholder="Search domains, tools, or categories"
                 suppressHydrationWarning
                 type="search"
                 value={search}
@@ -245,17 +322,17 @@ export function SpfDashboard() {
               ⌕
             </span>
             <h3>No matching domains</h3>
-            <p>Try a domain name or a tool such as Google Workspace.</p>
+            <p>Try a domain, provider, or category such as CDN.</p>
           </div>
         ) : (
           <div className="empty-state">
             <span className="empty-glyph" aria-hidden="true">
               ↳
             </span>
-            <h3>Your sender inventory starts here.</h3>
+            <h3>Your domain intelligence starts here.</h3>
             <p>
-              Trace a domain above. Its detected tools, SPF evidence, added date,
-              and latest check will be stored automatically.
+              Scan a domain above. Detected technologies, DNS evidence, first-seen
+              dates, and the latest check are stored automatically.
             </p>
           </div>
         )}
@@ -263,8 +340,9 @@ export function SpfDashboard() {
 
       <footer className="site-footer">
         <p>
-          SenderStack reads public DNS records. A detected include is evidence of
-          authorization, not proof that a service is actively sending mail.
+          SenderStack makes DNS queries only. Verification tokens, aliases, and
+          authorizations are strong evidence of configuration, not proof of
+          present-day product activity.
         </p>
         <a href="/api/health">System status</a>
       </footer>
@@ -292,9 +370,17 @@ function DomainCard({
   domain: DomainInventoryItem;
   onRecheck: () => void;
 }) {
-  const result = domain.latestResult;
+  const recon = isReconResult(domain.latestResult)
+    ? domain.latestResult
+    : null;
+  const spf = recon?.spf ?? (
+    domain.latestResult && !isReconResult(domain.latestResult)
+      ? domain.latestResult
+      : null
+  );
+
   return (
-    <article className="domain-card">
+    <article className="domain-card" data-domain={domain.name}>
       <div className="domain-card-main">
         <div className="domain-identity">
           <span className={`status-orb status-${domain.status}`} aria-hidden="true" />
@@ -318,9 +404,11 @@ function DomainCard({
           type="button"
         >
           <span aria-hidden="true">↻</span>
-          {checking ? "Tracing…" : "Recheck"}
+          {checking ? "Scanning…" : "Recheck"}
         </button>
       </div>
+
+      {recon ? <PostureStrip result={recon} /> : null}
 
       <div className="tool-strip">
         {domain.tools.length > 0 ? (
@@ -332,16 +420,15 @@ function DomainCard({
               <div>
                 <strong>{tool.name}</strong>
                 <span>{tool.category}</span>
+                <small>Seen {formatDate(tool.firstSeenAt)}</small>
               </div>
             </div>
           ))
         ) : (
           <p className="no-tools">
-            {domain.status === "no_spf"
-              ? "No SPF record is published."
-              : domain.status === "error"
-                ? domain.lastError ?? "DNS lookup failed."
-                : "No known third-party sender was identified."}
+            {domain.status === "error"
+              ? domain.lastError ?? "DNS lookup failed."
+              : "No catalogued technology was identified from DNS."}
           </p>
         )}
       </div>
@@ -349,10 +436,10 @@ function DomainCard({
       <details className="evidence-drawer">
         <summary>
           <span>
-            View evidence
+            View full DNS evidence
             <small>
               {domain.lookupCount} DNS{" "}
-              {domain.lookupCount === 1 ? "lookup" : "lookups"}
+              {domain.lookupCount === 1 ? "question" : "questions"}
             </small>
           </span>
           <span className="summary-plus" aria-hidden="true">
@@ -368,35 +455,23 @@ function DomainCard({
           ) : null}
 
           {domain.tools.length > 0 ? (
-            <div className="evidence-block">
-              <h4>Identified tools</h4>
+            <div className="evidence-block evidence-wide">
+              <h4>Identified technologies</h4>
               <div className="tool-evidence-list">
                 {domain.tools.map((tool) => (
-                  <div className="tool-evidence" key={tool.id}>
-                    <div>
-                      <strong>{tool.name}</strong>
-                      <p>{tool.description}</p>
-                    </div>
-                    <div className="evidence-tags">
-                      {tool.evidence.map((item) => (
-                        <code
-                          key={`${item.sourceDomain}-${item.mechanism}-${item.targetDomain}`}
-                        >
-                          {item.mechanism}:{item.targetDomain}
-                        </code>
-                      ))}
-                    </div>
-                  </div>
+                  <ToolEvidence key={tool.id} tool={tool} />
                 ))}
               </div>
             </div>
           ) : null}
 
-          {result && result.records.length > 1 ? (
+          {recon ? <DnsRecordEvidence result={recon} /> : null}
+
+          {spf && spf.records.length > 1 ? (
             <div className="evidence-block">
               <h4>SPF path</h4>
               <ol className="spf-path">
-                {result.records.map((record) => (
+                {spf.records.map((record) => (
                   <li key={`${record.domain}-${record.depth}`}>
                     <span>{record.depth}</span>
                     <div>
@@ -409,16 +484,16 @@ function DomainCard({
             </div>
           ) : null}
 
-          {result &&
-          (result.warnings.length > 0 ||
-            result.unmatchedIncludes.length > 0) ? (
+          {spf &&
+          ((recon?.warnings.length ?? spf.warnings.length) > 0 ||
+            spf.unmatchedIncludes.length > 0) ? (
             <div className="evidence-block evidence-notes">
               <h4>Review notes</h4>
               <ul>
-                {result.warnings.map((warning) => (
+                {(recon?.warnings ?? spf.warnings).map((warning) => (
                   <li key={warning}>{warning}</li>
                 ))}
-                {result.unmatchedIncludes.map((hostname) => (
+                {spf.unmatchedIncludes.map((hostname) => (
                   <li key={hostname}>
                     Unmapped SPF include: <code>{hostname}</code>
                   </li>
@@ -432,11 +507,186 @@ function DomainCard({
   );
 }
 
+function PostureStrip({ result }: { result: ReconResult }) {
+  const mxCount =
+    result.records.foundation.find((query) => query.type === "MX")?.records
+      .length ?? 0;
+  return (
+    <div className="posture-strip" aria-label="Domain security posture">
+      <PostureItem
+        label="SPF"
+        value={result.spfPosture.allPolicy.replace("_", " ")}
+        tone={
+          result.spfPosture.allPolicy === "hardfail"
+            ? "good"
+            : result.spfPosture.allPolicy === "allow_all"
+              ? "bad"
+              : "warn"
+        }
+      />
+      <PostureItem
+        label="DMARC"
+        value={result.mailSecurity.dmarc.policy ?? "missing"}
+        tone={
+          result.mailSecurity.dmarc.policy === "reject"
+            ? "good"
+            : result.mailSecurity.dmarc.policy
+              ? "warn"
+              : "bad"
+        }
+      />
+      <PostureItem
+        label="DNSSEC"
+        value={result.dnssec.status}
+        tone={result.dnssec.status === "validated" ? "good" : "warn"}
+      />
+      <PostureItem
+        label="Mail routes"
+        value={String(mxCount)}
+        tone={mxCount > 0 ? "neutral" : "warn"}
+      />
+      <PostureItem
+        label="Coverage"
+        value={`${result.coverage.completedStages.length}/${result.coverage.requestedStages}`}
+        tone="good"
+      />
+    </div>
+  );
+}
+
+function PostureItem({
+  label,
+  tone,
+  value,
+}: {
+  label: string;
+  tone: "bad" | "good" | "neutral" | "warn";
+  value: string;
+}) {
+  return (
+    <div className={`posture-item posture-${tone}`}>
+      <span>{label}</span>
+      <strong>{value}</strong>
+    </div>
+  );
+}
+
+function ToolEvidence({ tool }: { tool: InventoryTool }) {
+  return (
+    <div className="tool-evidence">
+      <div>
+        <strong>{tool.name}</strong>
+        <p>{tool.description}</p>
+        <small>
+          First seen {formatDate(tool.firstSeenAt)} · Last seen{" "}
+          {formatDate(tool.lastSeenAt)}
+        </small>
+      </div>
+      <div className="evidence-tags">
+        {tool.evidence.map((item, index) => {
+          const normalized = normalizeEvidence(item);
+          return (
+            <code
+              key={`${normalized.label}-${normalized.value}-${index}`}
+              title={normalized.value}
+            >
+              {normalized.label}: {truncate(normalized.value, 72)}
+            </code>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function DnsRecordEvidence({ result }: { result: ReconResult }) {
+  const populated = result.records.foundation.filter(
+    (query) => query.records.length > 0,
+  );
+  return (
+    <>
+      <div className="evidence-block">
+        <h4>Core DNS records</h4>
+        <div className="dns-record-list">
+          {populated.map((query) => (
+            <div key={`${query.name}-${query.type}`}>
+              <strong>{query.type}</strong>
+              <span>
+                {query.records
+                  .map((record) => truncate(record.data, 90))
+                  .join(" · ")}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="evidence-block">
+        <h4>Mail security</h4>
+        <div className="dns-record-list">
+          <RecordSummary
+            label="DMARC"
+            value={result.mailSecurity.dmarc.record ?? "Not published"}
+          />
+          <RecordSummary
+            label="MTA-STS"
+            value={result.mailSecurity.mtaSts ?? "Not published"}
+          />
+          <RecordSummary
+            label="TLS-RPT"
+            value={result.mailSecurity.tlsRpt ?? "Not published"}
+          />
+          <RecordSummary
+            label="BIMI"
+            value={result.mailSecurity.bimi ?? "Not published"}
+          />
+          <RecordSummary
+            label="DKIM"
+            value={`${result.mailSecurity.dkim.filter((finding) => !finding.revoked).length} active · ${result.mailSecurity.dkim.filter((finding) => finding.revoked).length} revoked`}
+          />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function RecordSummary({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <strong>{label}</strong>
+      <span title={value}>{truncate(value, 90)}</span>
+    </div>
+  );
+}
+
+function normalizeEvidence(
+  evidence: SpfEvidence | TechnologyEvidence,
+): { label: string; value: string } {
+  if ("signal" in evidence) {
+    return {
+      label: `${evidence.signal.toUpperCase()} · ${evidence.confidence}`,
+      value: evidence.value,
+    };
+  }
+  return {
+    label: evidence.mechanism.toUpperCase(),
+    value: evidence.targetDomain,
+  };
+}
+
+function isReconResult(value: unknown): value is ReconResult {
+  return Boolean(
+    value &&
+      typeof value === "object" &&
+      "schemaVersion" in value &&
+      value.schemaVersion === 2,
+  );
+}
+
 function StatusBadge({ status }: { status: DomainInventoryItem["status"] }) {
   const labels: Record<DomainInventoryItem["status"], string> = {
     error: "Lookup error",
     healthy: "Healthy",
-    no_spf: "No SPF",
+    no_spf: "Legacy: no SPF",
     unchecked: "Not checked",
     warning: "Review",
   };
@@ -467,16 +717,13 @@ function InventoryLoading() {
 }
 
 function noticeForDomain(domain: DomainInventoryItem): string {
-  if (domain.status === "no_spf") {
-    return `No SPF record was found for ${domain.name}. The check was saved.`;
-  }
   if (domain.status === "error") {
     return domain.lastError
       ? `${domain.name}: ${domain.lastError}`
-      : `The DNS check for ${domain.name} failed and was saved.`;
+      : `The DNS scan for ${domain.name} failed and was saved.`;
   }
   const count = domain.tools.length;
-  return `${count} ${count === 1 ? "tool" : "tools"} identified for ${domain.name}.`;
+  return `${count} ${count === 1 ? "technology" : "technologies"} identified for ${domain.name}.`;
 }
 
 function formatDate(value: string | null): string {
@@ -495,4 +742,8 @@ function monogram(name: string): string {
     .map((part) => part[0])
     .join("")
     .toUpperCase();
+}
+
+function truncate(value: string, length: number): string {
+  return value.length > length ? `${value.slice(0, length - 1)}…` : value;
 }

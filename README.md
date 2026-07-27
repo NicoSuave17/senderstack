@@ -1,9 +1,22 @@
 # SenderStack
 
-SenderStack traces a domain's SPF DNS graph, identifies known third-party email
-providers, and stores a dated inventory of domains and tools. Every domain keeps
-its original `added_at` value, its latest `last_checked_at` value, the current
-SPF record, provider evidence, warnings, and a history of checks.
+SenderStack takes a public domain and builds a dated, evidence-backed technology
+inventory using DNS only. It never requests the target website.
+
+The scanner covers:
+
+- inbound email routing from MX;
+- recursive SPF includes and redirects;
+- DMARC policy, common DKIM selectors, MTA-STS, TLS-RPT, BIMI, and TLSA;
+- DNS provider, certificate authority, DNSSEC, and SOA posture;
+- A/AAAA network ranges, HTTPS/SVCB, NAPTR, and common SRV services;
+- TXT ownership-verification fingerprints; and
+- 100+ curated subdomain CNAME probes across hosting, support, analytics,
+  ecommerce, collaboration, recruiting, documentation, and communications.
+
+Every domain retains its original `added_at`, latest `last_checked_at`, immutable
+scan history, active technologies, evidence, and per-technology
+`first_seen_at`/`last_seen_at` timestamps.
 
 ## Local development
 
@@ -22,40 +35,84 @@ project-local D1 database from the `DB` binding declared in
 npm test
 ```
 
-The test suite covers domain normalization, TXT fragment decoding, SPF parsing,
-recursive includes, loop handling, provider detection, the production build,
-and server-rendered product metadata.
+The suite covers input normalization, DNS JSON decoding, SPF parsing and
+recursion, loop and lookup-limit handling, staged reconnaissance, false-positive
+rejection, DMARC/DKIM/DNSSEC assembly, the production build, and rendered
+product metadata.
 
 Run `npm run types` after changing Cloudflare bindings. The dedicated
-`wrangler.types.jsonc` mirrors the bindings used by the Sites/Vite runtime
-without replacing its deployment configuration.
+`wrangler.types.jsonc` mirrors the bindings used by the Sites/Vite runtime.
+
+## Why scans are staged
+
+A comprehensive scan needs more DNS questions than a Cloudflare Workers Free
+invocation's 50 external-subrequest limit. One UI action therefore runs seven
+ordered API requests:
+
+1. core/root DNS;
+2. recursive SPF;
+3. mail and transport security; and
+4. four bounded CNAME-probe groups.
+
+Partial results are stored in `recon_scans`. A domain's durable inventory and
+check history are updated only after every stage completes. Each stage is
+idempotent and limited to at most 46 DNS questions with no more than six
+simultaneous resolver connections.
+
+## API
+
+`POST /api/recon` and `POST /api/domains` accept the same staged contract.
+
+Start a scan:
+
+```json
+{"domain":"example.com","stage":"foundation"}
+```
+
+The response contains `scanId`, `progress`, and `nextStage`. Send the next
+request with all three domain/session fields:
+
+```json
+{
+  "domain":"example.com",
+  "scanId":"<returned scanId>",
+  "stage":"spf"
+}
+```
+
+Continue until `complete` is `true`. The final response includes the saved
+domain inventory item and the full schema-version-2 reconnaissance report.
+`GET /api/recon?scanId=...` returns session status and the final structured
+result when complete.
 
 ## Data model
 
 - `domains`: one durable inventory record per normalized domain.
-- `tools`: the normalized provider catalog.
-- `domain_tools`: current provider detections, evidence, and first/last seen
-  timestamps.
-- `checks`: immutable scan history with result JSON, duration, status, and
-  error.
+- `tools`: normalized technology catalog metadata.
+- `domain_tools`: active detections, evidence, and first/last-seen timestamps.
+- `checks`: immutable completed-scan history.
+- `recon_scans`: resumable, short-lived staged-scan state.
 
-The application initializes the schema defensively at runtime and also keeps
-generated Drizzle migrations under `drizzle/` for deployment.
+The application initializes the schema defensively at runtime and keeps Drizzle
+migrations under `drizzle/`.
 
-## DNS behavior
+## Detection semantics
 
-DNS TXT queries use Cloudflare DNS-over-HTTPS from the server. Scans:
+Each detection includes:
 
-- follow `include` and `redirect` references;
-- stop circular references and cap recursion and total lookups;
-- warn when the SPF graph exceeds the RFC evaluation limit of 10 DNS lookups;
-- retain unmapped include hostnames so the provider catalog can be expanded;
-- do not erase prior active detections when a recheck fails.
+- signal (`mx`, `spf`, `txt`, `cname`, `ns`, `caa`, `ip`, `dkim`, or `srv`);
+- record type and exact query;
+- matched fingerprint and public DNS value;
+- a plain-language meaning; and
+- confidence (`confirmed`, `strong`, or `indicative`).
 
-Provider detections indicate that a service is authorized in SPF. They do not
-prove that the service is actively sending mail.
+Verification records show that a domain was configured with a service at some
+point; they do not prove present-day activity. A shared CDN IP range identifies
+the network serving the DNS address, not the origin host. See
+[`docs/detection-coverage.md`](docs/detection-coverage.md) for the catalog policy
+and known limits.
 
 ## Health check
 
-`GET /api/health` verifies the Worker and D1 binding and reports the number of
-stored domains without exposing configuration values.
+`GET /api/health` verifies the Worker and D1 binding and reports the stored
+domain count without exposing configuration values.

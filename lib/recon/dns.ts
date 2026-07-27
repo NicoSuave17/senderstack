@@ -132,14 +132,7 @@ export class DnsClient {
     requestUrl.searchParams.set("do", "true");
 
     const cacheKey = new Request(requestUrl.toString());
-    const sharedCache =
-      this.useSharedCache && "caches" in globalThis
-        ? (
-            globalThis.caches as CacheStorage & {
-              default: Cache;
-            }
-          ).default
-        : null;
+    const sharedCache = this.useSharedCache ? getSharedCache() : null;
 
     if (sharedCache) {
       try {
@@ -200,6 +193,20 @@ export class DnsClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+}
+
+function getSharedCache(): Cache | null {
+  try {
+    if (!("caches" in globalThis)) return null;
+    return (
+      globalThis.caches as CacheStorage & {
+        default: Cache;
+      }
+    ).default;
+  } catch {
+    // Managed runtimes may expose `caches` while denying `caches.default`.
+    return null;
   }
 }
 

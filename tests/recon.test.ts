@@ -108,13 +108,8 @@ test("keeps valid DNS answers when the shared cache is denied", async () => {
   Object.defineProperty(globalThis, "caches", {
     configurable: true,
     value: {
-      default: {
-        match: async () => {
-          throw new Error("This Worker is not permitted to access the default cache.");
-        },
-        put: async () => {
-          throw new Error("This Worker is not permitted to access the default cache.");
-        },
+      get default() {
+        throw new Error("This Worker is not permitted to access the default cache.");
       },
     },
   });

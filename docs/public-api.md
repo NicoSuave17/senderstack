@@ -63,6 +63,12 @@ The public API is versioned under `/api/v1`:
 
 Authentication is `Authorization: Bearer <SenderStack API key>`.
 
+`POST /api/v1/scans` accepts a public domain or URL. An email-shaped value is a
+client error and is rejected with HTTP `400`; clients must send it to
+`POST /api/v1/email-lookups`. The browser's combined entry form performs this
+handoff automatically so an email address cannot silently become a company
+domain scan.
+
 Cloudflare Workers allow a bounded number of external subrequests per
 invocation, so a scan is intentionally staged. The create call completes
 `foundation`; status responses return `readyStages`; clients may run at most
@@ -72,9 +78,16 @@ declared evidence dependencies are complete.
 Email lookups use the same account-owned staged model. Status responses expose
 source-by-source coverage as `complete`, `partial`, `unavailable`, or
 `not-configured`. The complete address is sent to configured exact-address
-public lookup sources, including the public HIBP lookup; no message is sent to
-the address. A source that is unavailable or not configured is never
-represented as a clean result.
+public lookup sources, including the public HIBP lookup; Gravatar receives only
+the MD5 hash computed locally. No message is sent to the address. A source that
+is unavailable or not configured is never represented as a clean result.
+
+Every successful stage response contains the lookup's latest status,
+`readyStages`, progress, and completed result when finalization occurred.
+Clients should consume that response directly instead of requiring a redundant
+status read. If a stage request is interrupted after the server may have
+committed it, clients should read the saved lookup and resume its returned
+`readyStages` before reporting a failure.
 
 Default per-key limits:
 
@@ -101,6 +114,12 @@ official TypeScript SDK. It exposes:
 The adapter reads `SENDERSTACK_API_KEY` and `SENDERSTACK_URL` from its process
 environment. It keeps the credential local and retries bounded `429` responses
 using `Retry-After`.
+
+Optional Google-profile enrichment can run through the local GHunt bridge
+described in [`docs/ghunt-cli.md`](ghunt-cli.md). The user saves the local
+bridge URL and pairing token in the SenderStack account page, the browser reads
+the bridge directly, and SenderStack only stores the normalized
+`email-google-profile` result.
 
 ## Runtime configuration
 

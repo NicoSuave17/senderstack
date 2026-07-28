@@ -16,6 +16,8 @@ test("production bundle contains the SenderStack product shell", async () => {
   assert.match(bundle, /Reveal the stack behind any domain\./);
   assert.match(bundle, /Domain inventory/);
   assert.match(bundle, /Scan domain/);
+  assert.match(bundle, /Email detected/);
+  assert.match(bundle, /Look up email/);
   assert.match(bundle, /Tracking & Pixels/);
   assert.match(bundle, /Export all JSON/);
   assert.match(bundle, /Open one category at a time/);

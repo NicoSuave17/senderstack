@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DomainInputError,
+  isPlainEmailInput,
   normalizeDomainInput,
+  normalizeDomainScanInput,
 } from "../lib/domain";
 import { detectProviders } from "../lib/spf/catalog";
 import {
@@ -20,6 +22,17 @@ test("normalizes domains, URLs, and email addresses", () => {
   );
   assert.equal(normalizeDomainInput("person@Example.com"), "example.com");
   assert.throws(() => normalizeDomainInput("localhost"), DomainInputError);
+});
+
+test("routes plain email input away from the domain scan", () => {
+  assert.equal(isPlainEmailInput("person@example.com"), true);
+  assert.equal(isPlainEmailInput("https://person@example.com/path"), false);
+  assert.equal(isPlainEmailInput("example.com"), false);
+  assert.throws(
+    () => normalizeDomainScanInput("person@example.com"),
+    /Use the email lookup instead/,
+  );
+  assert.equal(normalizeDomainScanInput("https://example.com"), "example.com");
 });
 
 test("joins DNS TXT fragments and parses SPF terms", () => {

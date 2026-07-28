@@ -4,6 +4,7 @@ import type {
   TechnologyCategory,
   TechnologyEvidence,
 } from "./types";
+import { providerDnsRules } from "./provider-registry";
 
 export type FingerprintRule = {
   category: TechnologyCategory;
@@ -125,6 +126,7 @@ export const MX_RULES: FingerprintRule[] = [
   r("google-workspace", "Google Workspace", "Email hosting", [
     "aspmx.l.google.com",
     "google.com",
+    "googlemail.com",
     "ghs.google.com",
   ], { hasLogin: true, homepage: "https://workspace.google.com/" }),
   r("zoho-mail", "Zoho Mail", "Email hosting", [
@@ -246,6 +248,7 @@ export const NS_RULES: FingerprintRule[] = [
   r("dnsimple", "DNSimple", "Cloud & infrastructure", ["dnsimple.com"]),
   r("squarespace-dns", "Squarespace", "Hosting", ["squarespacedns.com"]),
   r("wix-dns", "Wix", "Hosting", ["wixdns.net"]),
+  ...providerDnsRules("ns"),
 ];
 
 export const CAA_RULES: FingerprintRule[] = [
@@ -347,6 +350,7 @@ export const TXT_RULES: FingerprintRule[] = [
   r("help-scout", "Help Scout", "Helpdesk", ["helpscout-verification="], { hasLogin: true }),
   r("dropbox", "Dropbox", "File storage", ["dropbox-domain-verification="], { hasLogin: true }),
   r("box", "Box", "File storage", ["box-verification="], { hasLogin: true }),
+  ...providerDnsRules("txt"),
 ];
 
 export const CNAME_RULES: FingerprintRule[] = [
@@ -491,7 +495,6 @@ export const CNAME_RULES: FingerprintRule[] = [
   r("census", "Census", "Analytics", ["census.dev"]),
   r("hightouch", "Hightouch", "Analytics", ["hightouch.com"]),
   r("rudderstack", "RudderStack", "Analytics", ["rudderstack.com"]),
-  r("posthog", "PostHog", "Analytics", ["posthog.com"]),
   r("june", "June", "Analytics", ["june.so"]),
   r("indicative", "Indicative", "Analytics", ["indicative.com"]),
   r("kissmetrics", "Kissmetrics", "Analytics", ["kissmetrics.com"]),
@@ -527,6 +530,7 @@ export const CNAME_RULES: FingerprintRule[] = [
   r("turnto", "TurnTo", "Reviews", ["turnto.com"]),
   r("power-reviews", "PowerReviews", "Reviews", ["powerreviews.com"]),
   r("bazaarvoice", "Bazaarvoice", "Reviews", ["bazaarvoice.com"]),
+  ...providerDnsRules("cname"),
 ];
 
 export const DKIM_SELECTOR_PROVIDERS: Record<string, { id: string; name: string }> = {

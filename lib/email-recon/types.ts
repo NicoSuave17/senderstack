@@ -177,3 +177,17 @@ export const EMAIL_RECON_STAGE_IDS = [
 ] as const;
 
 export type EmailReconStageId = (typeof EMAIL_RECON_STAGE_IDS)[number];
+
+export type EmailReconApiResponse = {
+  complete: boolean;
+  completedStages: EmailReconStageId[];
+  email: string | null;
+  error?: string;
+  nextStage: EmailReconStageId | null;
+  progress: number;
+  readyStages: EmailReconStageId[];
+  result: EmailReconResult | null;
+  scanId: string;
+  stage: EmailReconStageId | null;
+  status: EmailReconScanSession["status"];
+};

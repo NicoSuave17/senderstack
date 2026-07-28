@@ -68,11 +68,22 @@ The governing claim rules are in
 
 ## Phase 2 — Original fingerprint coverage and evaluation
 
-Status: not started.
+Status (updated 2026-07-27): in progress; the first collection and catalog
+expansion is implemented and verified locally.
 
-- Expand original DNS, HTML, script, header, cookie, and metadata fingerprints.
-- Add positive fixtures, hostname/token lookalike rejection, and evidence-shape
-  tests for every rule.
+- A shared multi-signal provider registry now expands DNS, HTML, script, header,
+  cookie, metadata, and embedded-resource fingerprints without fragmenting one
+  provider into multiple identities.
+- Static collection now analyzes the homepage plus up to three distinct,
+  high-value same-site page templates selected from public links and sitemap
+  URLs.
+- JavaScript analysis prioritizes entry assets, follows resolvable static and
+  dynamic imports to depth two, and inspects at most 16 resources / 2 MB.
+- The report and exports retain inspected pages, JavaScript URLs, bytes, import
+  count, depth, source-map count, and explicit budget-truncation state.
+- Positive fixtures, hostname/token lookalike rejection, evidence-shape,
+  dependency traversal, representative-page, and safety-budget tests cover the
+  implemented rules.
 - Add evaluation reporting for precision, ambiguous matches, and uncatalogued
   learning signals.
 

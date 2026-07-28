@@ -101,6 +101,7 @@ export const TECHNOLOGY_CATEGORIES = [
 
 export type TechnologyEvidence = {
   confidence: Confidence;
+  details?: Record<string, string>;
   match: string;
   meaning: string;
   query: string;
@@ -331,6 +332,19 @@ export type PathProbeRecord = {
   statusCode: number;
 };
 
+export type JavaScriptAnalysisSummary = {
+  attemptedScriptCount: number;
+  bytesInspected: number;
+  discoveredImportCount: number;
+  entryScriptCount: number;
+  fetchedScriptCount: number;
+  maxDepthReached: number;
+  resourceLimit: number;
+  scannedUrls: string[];
+  sourceMapCount: number;
+  truncated: boolean;
+};
+
 export type PublicWebProfile = {
   analyticsIds: string[];
   apiEndpoints: string[];
@@ -341,8 +355,10 @@ export type PublicWebProfile = {
   metadata: Record<string, string>;
   paths: PathProbeRecord[];
   robotsPaths: string[];
+  scannedPages?: string[];
   scriptSources: string[];
   sitemapUrls: string[];
+  jsAnalysis?: JavaScriptAnalysisSummary | null;
 };
 
 export type PassiveDnsHistoryRecord = {

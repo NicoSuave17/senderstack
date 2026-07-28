@@ -11,6 +11,20 @@ const ROOT_DOMAIN_PATTERN =
 const DNS_NAME_PATTERN =
   /^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/i;
 
+export function isPlainEmailInput(input: string): boolean {
+  const value = input.trim();
+  return value.includes("@") && !value.includes("://");
+}
+
+export function normalizeDomainScanInput(input: string): string {
+  if (isPlainEmailInput(input)) {
+    throw new DomainInputError(
+      "Email address detected. Use the email lookup instead.",
+    );
+  }
+  return normalizeDomainInput(input);
+}
+
 export function normalizeDomainInput(input: string): string {
   let value = input.trim().toLowerCase();
   if (!value) {

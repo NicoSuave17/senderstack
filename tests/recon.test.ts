@@ -335,6 +335,60 @@ test("does not trust lookalike external resource hostnames", () => {
   );
 });
 
+test("uses structured generator metadata instead of unrelated page words", () => {
+  const result = analyzeWebsiteHtml(`
+    <html>
+      <head>
+        <meta name="generator" content="Astro v6.4.8">
+      </head>
+      <body>
+        <button class="btn btn--ghost">Dismiss</button>
+      </body>
+    </html>
+  `);
+  const ids = result.technologies.map((technology) => technology.id);
+
+  assert.ok(ids.includes("astro"));
+  assert.equal(ids.includes("ghost"), false);
+  assert.equal(
+    result.technologies.find((technology) => technology.id === "astro")
+      ?.evidence[0]?.signal,
+    "metadata",
+  );
+});
+
+test("detects exact consent, component, and CSS package resources", () => {
+  const result = analyzeWebsiteHtml(`
+    <html>
+      <head>
+        <script src="https://cdn.cookielaw.org/scripttemplates/otSDKStub.js"></script>
+        <script src="https://cdn.jsdelivr.net/npm/@splidejs/splide-extension-auto-scroll/dist/js/splide-extension-auto-scroll.min.js"></script>
+        <link rel="stylesheet" href="/assets/tailwind.css">
+      </head>
+    </html>
+  `);
+  const ids = result.technologies.map((technology) => technology.id);
+
+  for (const expected of ["onetrust", "splide", "tailwind-css"]) {
+    assert.ok(ids.includes(expected), `expected ${expected}`);
+  }
+});
+
+test("rejects provider endpoint lookalikes in shared registry rules", () => {
+  const result = analyzeWebsiteHtml(`
+    <html>
+      <head>
+        <script src="https://us.i.posthog.com.attacker.test/sdk.js"></script>
+        <script src="https://client.crisp.chat.attacker.test/l.js"></script>
+      </head>
+    </html>
+  `);
+  const ids = result.technologies.map((technology) => technology.id);
+
+  assert.equal(ids.includes("posthog"), false);
+  assert.equal(ids.includes("crisp"), false);
+});
+
 test("blocks website targets that resolve to private or reserved addresses", async () => {
   for (const address of [
     "127.0.0.1",

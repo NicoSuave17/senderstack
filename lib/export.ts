@@ -388,6 +388,25 @@ function addReconRows(
   addStringRows(add, "website_history", "robots.txt path", web.robotsPaths);
   addStringRows(add, "website_history", "Sitemap URL", web.sitemapUrls);
   addStringRows(add, "website_history", "Language version", web.hreflangs);
+  addStringRows(
+    add,
+    "website_history",
+    "Inspected page",
+    web.scannedPages ?? [],
+  );
+  if (web.jsAnalysis) {
+    add({
+      section: "website_history",
+      category: "JavaScript analysis coverage",
+      name: "Bounded dependency traversal",
+      value: `${web.jsAnalysis.fetchedScriptCount} scripts · ${web.jsAnalysis.bytesInspected} bytes`,
+      status: web.jsAnalysis.truncated ? "budget reached" : "complete",
+      source: "public JavaScript",
+      meaning:
+        "Coverage metadata for public JavaScript resources read without executing page code.",
+      metadata: json(web.jsAnalysis),
+    });
+  }
   for (const [name, value] of Object.entries(web.metadata)) {
     add({
       section: "website_history",

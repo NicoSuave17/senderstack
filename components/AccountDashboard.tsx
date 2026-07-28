@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import type { ApiKeySummary } from "@/lib/auth/api-keys";
 import type { SessionUser } from "@/lib/auth/session";
+import { GhuntBridgePanel } from "@/components/GhuntBridgePanel";
 
 type SessionResponse = {
   authenticated: boolean;
@@ -297,6 +298,8 @@ export function AccountDashboard({
             </div>
           )}
         </article>
+
+        <GhuntBridgePanel />
       </section>
     </AccountShell>
   );

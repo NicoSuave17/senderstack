@@ -14,7 +14,8 @@ public records. The scanner does not depend on paid enrichment providers.
 - Responses are bounded by timeout, redirect, and byte limits. External public
   sources retry at most once when their community service is unavailable.
 - Every detection keeps its query, record type, signal, matched fingerprint,
-  value, plain-language meaning, confidence, and optional severity.
+  value, plain-language meaning, confidence, optional configuration details,
+  and optional severity.
 - Exact hostname-boundary matching is required. `vendor.example.attacker.test`
   cannot satisfy a rule for `vendor.example`.
 - A shared CDN, ASN, archive URL, package name, or co-occurrence is not treated
@@ -31,7 +32,7 @@ public records. The scanner does not depend on paid enrichment providers.
 | RIPE Stat + RDAP.org | Prefix, ASN, network organization, and registration metadata | 8 source IPs; one domain RDAP lookup |
 | HSTS preload API | Browser preload membership | 1 request |
 | SSL Labs public API | Cached certificate and TLS grade only; never starts a new scan | 1 cache-only request |
-| Public HTTPS site | Initial HTML, headers, cookies, robots, sitemap, favicon, public paths, and five JavaScript bundles | HTTPS only, bounded bytes and redirects |
+| Public HTTPS site | Initial HTML, headers, cookies, robots, sitemap, favicon, public paths, up to three representative same-site pages, and bounded JavaScript dependency traversal | HTTPS only; 3 representative pages; 16 JS resources; 2 MB JS total; import depth 2 |
 | Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
 | NVD | CVE leads for evidence-backed software versions | 2 version queries |
@@ -55,7 +56,9 @@ public records. The scanner does not depend on paid enrichment providers.
 | Cookie | Framework names and missing Secure/HttpOnly/SameSite attributes | Strong framework or confirmed header property |
 | robots / sitemap | Public directives and bounded URL inventory | Confirmed file content |
 | Path / API / well-known | Distinct 200/401/403 `HEAD` responses compared with a not-found baseline | Strong existence lead; no auth attempted |
-| JavaScript / source map | Five public bundles, APIs, analytics IDs, framework/build signatures, redacted key shapes | Strong asset evidence |
+| JavaScript / source map | Prioritized entry assets plus resolvable static/dynamic imports, APIs, analytics IDs, framework/build signatures, provider endpoints, SDK configuration, and redacted key shapes | Strong asset evidence; 16 resources, 500 KB each, 2 MB total, depth 2, 4 source-map attempts |
+| Representative pages | Homepage links and sitemap URLs are ranked for distinct pricing, authentication, product, solution, documentation, content, and company page templates | Confirmed static page evidence; same input/final-site hosts only; 3 additional pages |
+| Shared provider registry | Signal-specific aliases across DNS, structured metadata, script URLs, JavaScript bodies, cookies, and embedded resources | Confidence is assigned per evidence clause; exact hostname boundaries are enforced |
 | Favicon hash | Local Shodan-compatible MurmurHash3 value | Confirmed local fingerprint; no paid reverse lookup |
 | Wayback | Public archive URLs and sensitive historical paths | Confirmed archive observation, not current exposure |
 | Package registry | Exact namespace whose metadata contains the scanned domain | Strong association; name-only matches rejected |
@@ -116,6 +119,40 @@ identity. A new catalog rule still requires a reproducible public example,
 provider documentation or equivalent evidence, a lookalike rejection fixture,
 and an evidence-shape test.
 
+Before the queue is returned, observations are reconciled against the current
+built-in catalogs. Newly recognized records move to a retained `resolved` state
+instead of remaining review work. First-party script hosts are also resolved
+because a site's own hostname is not a third-party technology fingerprint.
+Resolved rows and their domain associations remain in D1 as an audit trail.
+The reviewer sees every current observation, its exact sample, and the domains
+that produced it; the interface no longer truncates the list to 40 rows.
+
+Provider definitions that span more than one collection layer live in
+`lib/recon/provider-registry.ts`. A provider can have independent clauses for
+DNS, metadata, resource URLs, JavaScript bundles, and cookies without creating
+separate identities. Branded TXT verification patterns use descriptions that
+state they prove a configured or historical relationship, not active runtime
+use.
+
+### Validated regression cases
+
+- GTME: Astro and Porkbun are identified; PostHog is identified from the
+  first-party consent bundle with capture settings and redacted key presence;
+  unrelated `ghost` CSS classes do not identify Ghost.
+- Followingg: PostHog, Crisp, and React are identified from the fetched entry
+  bundle and imported dependencies.
+- OneTrust and Splide are identified from exact third-party resource hosts or
+  package paths.
+- Tailwind CSS is identified from its official runtime or an explicit compiled
+  stylesheet path.
+- Provider hostname lookalikes beneath an attacker-controlled parent domain are
+  rejected.
+- A provider present only on a representative pricing page is retained, while
+  off-site sitemap URLs and non-page assets are rejected.
+- JavaScript traversal stops at its resource, byte, depth, or shared stage
+  subrequest budget and reports incomplete coverage instead of implying a clean
+  absence.
+
 ## Known limits
 
 - Public DNS has no global reverse index. SenderStack discovers records beneath
@@ -133,8 +170,15 @@ and an evidence-shape test.
   AXFR and active TLS-version testing are not performed.
 - A `HEAD` response can differ from `GET`. Path findings are existence leads,
   not vulnerability claims.
-- Runtime-only tags, consent-delayed code, and single-page navigation are not
-  visible unless their bundle contains a static signature.
+- Runtime-only tags, consent-delayed code, computed chunk URLs, import-map-only
+  bare specifiers, and single-page navigation are not visible unless a retained
+  page or inspected bundle contains a static signature.
+- JavaScript configuration details describe only the inspected public asset.
+  They do not prove which events actually reached a provider or how downstream
+  data is retained.
+- Representative pages are selected deterministically from public homepage
+  links and the root sitemap. They improve template diversity but are not a
+  complete site crawl.
 - OPENPGPKEY and arbitrary DKIM selectors cannot be enumerated from a domain
   alone.
 - Public email exposure sources can change, rate-limit, or reject automated

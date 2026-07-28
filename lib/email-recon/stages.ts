@@ -5,6 +5,7 @@ import { createEmailReconContext } from "./context";
 import { lookupBreaches } from "./breach";
 import { lookupGravatar } from "./gravatar";
 import { lookupPastes } from "./paste";
+import { buildGoogleProfileStageResult } from "./google-profile";
 import { synthesizeExposure } from "./synthesis";
 import { normalizeEmail } from "./validate";
 import {
@@ -297,10 +298,11 @@ async function runGoogleProfileStage(
         authorization: `Bearer ${backendToken}`,
       },
       body: JSON.stringify({ email }),
-      signal: AbortSignal.timeout(30_000),
+      signal: AbortSignal.timeout(60_000),
     });
 
     if (!response.ok) {
+      const body = await safeJson(response);
       return {
         coverage: stageCoverage(
           "email-google-profile",
@@ -308,32 +310,28 @@ async function runGoogleProfileStage(
           0,
           1,
           0,
-          `Backend returned HTTP ${response.status}.`,
+          readBridgeMessage(body) ?? `Backend returned HTTP ${response.status}.`,
         ),
         email,
         stage: "email-google-profile",
         googleProfile: null,
-        warnings: [`Google profile backend returned HTTP ${response.status}.`],
+        warnings: [
+          readBridgeMessage(body) ??
+            `Google profile backend returned HTTP ${response.status}.`,
+        ],
       };
     }
 
     const data = (await response.json()) as {
-      profile?: GoogleAccountProfile;
+      status?: "error" | "found" | "not-found";
+      checkedAt?: string;
+      profile?: GoogleAccountProfile | null;
+      source?: string;
+      warnings?: unknown;
     };
-    return {
-      coverage: stageCoverage(
-        "email-google-profile",
-        "complete",
-        data.profile ? 1 : 0,
-        1,
-        0,
-        null,
-      ),
-      email,
-      stage: "email-google-profile",
-      googleProfile: data.profile ?? null,
-      warnings: [],
-    };
+    return buildGoogleProfileStageResult(email, data, {
+      sourceLabel: "Google profile backend",
+    });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Unknown backend error";
@@ -352,6 +350,23 @@ async function runGoogleProfileStage(
       warnings: [`Google profile backend unavailable: ${message}`],
     };
   }
+}
+
+async function safeJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+function readBridgeMessage(body: unknown): string | null {
+  if (!body || typeof body !== "object") return null;
+  const error = Reflect.get(body, "error");
+  if (typeof error === "string" && error.trim()) return error;
+  const message = Reflect.get(body, "message");
+  if (typeof message === "string" && message.trim()) return message;
+  return null;
 }
 
 async function runSynthesisStage(

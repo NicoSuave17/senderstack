@@ -1295,6 +1295,9 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
     result && web
       ? summarizeScriptHosts(web.scriptSources, result.checkedDomain)
       : [];
+  const scannedPages = web?.scannedPages ?? [];
+  const jsAnalysis = web?.jsAnalysis ?? null;
+  const hasPageCoverage = Array.isArray(web?.scannedPages);
   return (
     <>
       <PanelIntro
@@ -1391,9 +1394,90 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
                 </strong>
                 <small>External hosts referenced by retained scripts</small>
               </article>
+              <article>
+                <span>Pages inspected</span>
+                <strong>
+                  {hasPageCoverage ? scannedPages.length : "Not retained"}
+                </strong>
+                <small>
+                  {hasPageCoverage
+                    ? "Homepage plus selected public page templates"
+                    : "Recheck to collect explicit page coverage"}
+                </small>
+              </article>
             </div>
           </div>
+          {!hasPageCoverage && !jsAnalysis ? (
+            <p className="panel-note">
+              This saved scan predates explicit page and JavaScript coverage
+              reporting. Recheck the domain to record what was inspected.
+            </p>
+          ) : null}
+          {jsAnalysis ? (
+            <div className="evidence-group">
+              <SectionTitle title="JavaScript analysis coverage" />
+              <dl className="detail-grid">
+                <Detail
+                  label="Entry scripts found"
+                  value={String(jsAnalysis.entryScriptCount)}
+                />
+                <Detail
+                  label="Scripts inspected"
+                  value={`${jsAnalysis.fetchedScriptCount} of ${jsAnalysis.attemptedScriptCount} attempted`}
+                />
+                <Detail
+                  label="Imported chunks found"
+                  value={String(jsAnalysis.discoveredImportCount)}
+                />
+                <Detail
+                  label="Import depth reached"
+                  value={String(jsAnalysis.maxDepthReached)}
+                />
+                <Detail
+                  label="JavaScript read"
+                  value={`${Math.round(jsAnalysis.bytesInspected / 1024)} KB`}
+                />
+                <Detail
+                  label="Source maps found"
+                  value={String(jsAnalysis.sourceMapCount)}
+                />
+                <Detail
+                  label="Coverage status"
+                  value={jsAnalysis.truncated ? "Budget reached" : "Completed"}
+                />
+                <Detail
+                  label="Script safety limit"
+                  value={String(jsAnalysis.resourceLimit)}
+                />
+              </dl>
+              <p className="panel-note">
+                SenderStack follows public static and dynamic imports without
+                executing the code. “Budget reached” means more candidates
+                existed than the safe stage limits allowed; it is not a clean
+                absence of additional technology.
+              </p>
+            </div>
+          ) : null}
           <div className="data-disclosure-grid">
+            {hasPageCoverage ? (
+              <DataDisclosure count={scannedPages.length} label="Pages inspected">
+                <StringList
+                  empty="The page stage completed without retaining a public HTML page."
+                  values={scannedPages}
+                />
+              </DataDisclosure>
+            ) : null}
+            {jsAnalysis ? (
+              <DataDisclosure
+                count={jsAnalysis.scannedUrls.length}
+                label="JavaScript resources inspected"
+              >
+                <StringList
+                  empty="The JavaScript stage completed without reading a public script resource."
+                  values={jsAnalysis.scannedUrls}
+                />
+              </DataDisclosure>
+            ) : null}
             <DataDisclosure count={web.apiEndpoints.length} label="API endpoints">
               <StringList values={web.apiEndpoints} />
             </DataDisclosure>
@@ -1943,6 +2027,18 @@ function ToolList({
                       </div>
                       <code>{normalized.value}</code>
                       <p>{normalized.meaning}</p>
+                      {Object.keys(normalized.details).length > 0 ? (
+                        <dl className="key-value-list">
+                          {Object.entries(normalized.details).map(
+                            ([label, value]) => (
+                              <div key={label}>
+                                <dt>{label}</dt>
+                                <dd>{value}</dd>
+                              </div>
+                            ),
+                          )}
+                        </dl>
+                      ) : null}
                       {normalized.match &&
                       normalized.match !== normalized.value ? (
                         <small>Matched rule: {normalized.match}</small>
@@ -2096,6 +2192,7 @@ function normalizeEvidence(
   evidence: SpfEvidence | TechnologyEvidence,
 ): {
   confidence: string;
+  details: Record<string, string>;
   match: string;
   meaning: string;
   query: string;
@@ -2106,6 +2203,7 @@ function normalizeEvidence(
   if ("signal" in evidence) {
     return {
       confidence: evidence.confidence,
+      details: evidence.details ?? {},
       match: evidence.match,
       meaning: evidence.meaning,
       query: evidence.query,
@@ -2116,6 +2214,7 @@ function normalizeEvidence(
   }
   return {
     confidence: "confirmed",
+    details: {},
     match: evidence.targetDomain,
     meaning:
       "This provider appears in the recursively resolved SPF authorization path.",

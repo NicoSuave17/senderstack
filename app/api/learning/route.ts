@@ -20,10 +20,10 @@ export async function GET(request: Request): Promise<Response> {
   try {
     await requireLearningAdmin(request);
     const requested = Number(
-      new URL(request.url).searchParams.get("limit") ?? "100",
+      new URL(request.url).searchParams.get("limit") ?? "250",
     );
     const candidates = await listLearningCandidates(
-      Number.isFinite(requested) ? requested : 100,
+      Number.isFinite(requested) ? requested : 250,
     );
     return Response.json(
       { candidates },

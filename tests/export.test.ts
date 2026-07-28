@@ -171,8 +171,27 @@ const recon = {
         },
       ],
       robotsPaths: [],
+      scannedPages: [
+        "https://example.com/",
+        "https://example.com/pricing",
+      ],
       scriptSources: ["https://cdn.example.test/analytics.js"],
       sitemapUrls: [],
+      jsAnalysis: {
+        attemptedScriptCount: 2,
+        bytesInspected: 4096,
+        discoveredImportCount: 1,
+        entryScriptCount: 1,
+        fetchedScriptCount: 2,
+        maxDepthReached: 1,
+        resourceLimit: 16,
+        scannedUrls: [
+          "https://cdn.example.test/analytics.js",
+          "https://cdn.example.test/chunk.js",
+        ],
+        sourceMapCount: 0,
+        truncated: false,
+      },
     },
     whois: null,
   },
@@ -333,6 +352,8 @@ test("CSV export separates categories, includes dates and evidence, and escapes 
   assert.match(csv, /example-brand\.com/);
   assert.match(csv, /Legacy Analytics/);
   assert.match(csv, /"security","public path","\/admin\/"/);
+  assert.match(csv, /"Inspected page","https:\/\/example\.com\/pricing"/);
+  assert.match(csv, /"JavaScript analysis coverage","Bounded dependency traversal"/);
   assert.match(csv, /"2026-07-01T00:00:00\.000Z"/);
   assert.match(csv, /"2026-07-27T05:10:00\.000Z"/);
   assert.match(csv, /including ""quotes""/);

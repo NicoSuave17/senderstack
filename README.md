@@ -17,13 +17,16 @@ The scanner combines:
   RDAP;
 - HTTPS reachability, HSTS/preload, cache-only SSL Labs data, security headers,
   passive WAF signals, cookies, metadata, JSON-LD, robots, sitemap, favicon,
-  public paths, APIs, and five bounded JavaScript bundles;
+  public paths, APIs, a homepage plus three representative same-site page
+  templates, and up to sixteen bounded JavaScript resources with two-level
+  dependency traversal, provider endpoint, and SDK-configuration detection;
 - public Wayback history, exact package-registry associations, and NVD leads for
   observed software versions;
 - composite email/web/DNS/TLS/exposure grades, business-profile inference,
   infrastructure maturity, and scan-to-scan change detection; and
 - a durable learning queue for unknown DNS, script, header, and cookie
-  fingerprints.
+  fingerprints, with automatic reconciliation when the built-in catalog learns
+  an observation.
 
 Every claim keeps the exact evidence that produced it. Unknown observations are
 stored for catalog improvement rather than mislabeled as a provider.
@@ -51,6 +54,11 @@ lists stay behind nested disclosures so they do not overwhelm the result.
 Public-path and CVE correlations are explicitly presented as review leads, not
 confirmed vulnerabilities.
 
+Provider evidence can also include structured public configuration details. For
+example, a PostHog bundle finding can show observed collection hosts, capture
+settings, profile mode, persistence, consent context, and redacted public-key
+presence without exposing the key.
+
 Each domain can be exported as complete JSON or a flattened CSV with category,
 status, severity, confidence, source, query, meaning, first-seen, last-seen,
 checked-at, and raw metadata columns. The inventory toolbar also exports every
@@ -73,6 +81,8 @@ Open `http://localhost:3000`. The local Cloudflare runtime creates a
 project-local D1 database from the `DB` binding in `.openai/hosting.json`.
 Scanning remains available without authentication on localhost. GitHub sign-in
 is optional locally and required before a public production release.
+Optional Google-profile enrichment through a local GHunt bridge is documented
+in [`docs/ghunt-cli.md`](docs/ghunt-cli.md) and paired from the account page.
 
 ## Verification
 
@@ -103,7 +113,9 @@ SenderStack therefore runs 43 bounded, resumable stages:
 5. one no-network learning stage and one first-party history stage.
 
 Each stage is idempotent, stores partial state in `recon_scan_stages`, and stays
-below 46 DNS questions with at most six concurrent resolver connections.
+below 46 DNS questions with at most six concurrent resolver connections. Public
+intelligence stages share a 48-subrequest guard across DNS safety resolution,
+redirects, and HTTPS fetches, reserving headroom below the platform ceiling.
 Independent dependency-ready stages run with a maximum of four requests in
 flight; dependent stages are rejected until their evidence prerequisites
 finish. Durable inventory updates only after full coverage.
@@ -122,6 +134,12 @@ curl -X POST "$SENDERSTACK_URL/api/v1/scans" \
   -H "Content-Type: application/json" \
   -d '{"domain":"example.com"}'
 ```
+
+The domain-scan endpoint accepts a public domain or URL. It rejects an email
+address instead of silently scanning only the part after `@`; email addresses
+belong in `POST /api/v1/email-lookups`. The browser's combined entry form
+detects a plain email address and hands it to the Email lookup workflow
+automatically.
 
 Run the returned `readyStages` with up to four concurrent calls, then read the
 result:
@@ -167,7 +185,8 @@ Learning-queue review additionally requires a GitHub login listed in
 - `ct_subdomains`, `domain_asns`, `domain_certificates`, `domain_whois`:
   structured public-intelligence records.
 - `fingerprint_observations`, `domain_fingerprint_observations`: ranked,
-  evidence-preserving catalog-learning data.
+  evidence-preserving catalog-learning data, including retained automatically
+  resolved observations and their associated domains.
 
 Runtime initialization is defensive and Drizzle migrations are stored under
 `drizzle/`.

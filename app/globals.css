@@ -3052,6 +3052,238 @@ summary:focus-visible {
   line-height: 1.55;
 }
 
+.ghunt-panel-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.85fr);
+  gap: 28px;
+  padding: 28px;
+}
+
+.ghunt-panel-copy {
+  display: grid;
+  gap: 18px;
+}
+
+.ghunt-panel-copy > p,
+.ghunt-panel-note,
+.ghunt-command-header p,
+.ghunt-status-card p,
+.ghunt-bridge-banner p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.ghunt-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 20px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.ghunt-command-stack {
+  display: grid;
+  gap: 10px;
+}
+
+.ghunt-command-header,
+.ghunt-status-row,
+.ghunt-bridge-banner {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ghunt-command-header strong,
+.ghunt-status-row strong,
+.ghunt-bridge-banner strong {
+  display: block;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.ghunt-command-stack code {
+  overflow-wrap: anywhere;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: #0d0f0e;
+  color: #e6f6f0;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.ghunt-command-actions,
+.ghunt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ghunt-command-header button,
+.ghunt-command-actions button,
+.ghunt-actions button {
+  min-height: 40px;
+  border: 1px solid var(--ink);
+  border-radius: 9px;
+  padding: 0 14px;
+  background: var(--ink);
+  color: white;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ghunt-command-header button:hover,
+.ghunt-command-actions button:hover,
+.ghunt-actions button:hover:not(:disabled) {
+  background: var(--accent-dark);
+}
+
+.ghunt-actions button:disabled,
+.ghunt-command-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+.ghunt-panel-form {
+  display: grid;
+  gap: 16px;
+  align-content: start;
+}
+
+.ghunt-panel-form form {
+  display: grid;
+  gap: 14px;
+}
+
+.ghunt-panel-form label {
+  display: grid;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.025em;
+  text-transform: uppercase;
+}
+
+.ghunt-panel-form input {
+  height: 44px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  padding: 0 12px;
+  background: white;
+  color: var(--ink);
+}
+
+.ghunt-status-card {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8f8f4;
+}
+
+.ghunt-status-row span {
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.ghunt-status-dl {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.ghunt-status-dl div {
+  display: grid;
+  gap: 4px;
+}
+
+.ghunt-status-dl dt {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.035em;
+  text-transform: uppercase;
+}
+
+.ghunt-status-dl dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ghunt-notice {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ghunt-notice-success {
+  background: rgba(156, 232, 211, 0.28);
+  color: var(--accent-dark);
+}
+
+.ghunt-notice-error {
+  background: #f9e8df;
+  color: #87432e;
+}
+
+.ghunt-notice-info {
+  background: rgba(227, 233, 247, 0.7);
+  color: #314b82;
+}
+
+.ghunt-bridge-banner {
+  gap: 18px;
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid #bddfd4;
+  border-radius: 12px;
+  background: rgba(156, 232, 211, 0.16);
+}
+
+.ghunt-bridge-banner-ready {
+  background: rgba(156, 232, 211, 0.26);
+}
+
+.ghunt-bridge-banner a {
+  flex: 0 0 auto;
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  padding: 9px 12px;
+  background: var(--ink);
+  color: white;
+  font-size: 11px;
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.ghunt-bridge-banner a:hover {
+  background: var(--accent-dark);
+}
+
 .account-signin .account-message {
   margin: 20px 0 0;
   color: var(--error);
@@ -3137,6 +3369,10 @@ summary:focus-visible {
   .api-key-row dl {
     grid-template-columns: repeat(3, 1fr);
   }
+
+  .ghunt-panel-body {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 640px) {
@@ -3191,6 +3427,19 @@ summary:focus-visible {
 
   .api-key-row dl {
     grid-template-columns: 1fr;
+  }
+
+  .ghunt-command-header,
+  .ghunt-status-row,
+  .ghunt-bridge-banner {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .ghunt-command-header button,
+  .ghunt-command-actions button,
+  .ghunt-actions button {
+    width: 100%;
   }
 }
 

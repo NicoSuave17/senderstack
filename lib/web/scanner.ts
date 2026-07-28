@@ -358,6 +358,23 @@ function extractWebsiteCandidates(
     }
   }
 
+  let metadataCount = 0;
+  for (const match of html.matchAll(/<meta\b([^>]*)>/gi)) {
+    const attributes = match[1] ?? "";
+    const key =
+      attributeValue(attributes, "name") ??
+      attributeValue(attributes, "property");
+    const content = attributeValue(attributes, "content");
+    if (!key || !content) continue;
+    metadataCount += 1;
+    if (metadataCount > MAX_CANDIDATES_PER_KIND) break;
+    candidates.push({
+      query: `meta[${key.toLowerCase()}]`,
+      signal: "metadata",
+      value: `${key.toLowerCase()}: ${content}`,
+    });
+  }
+
   candidates.push({
     query: "initial document HTML",
     signal: "markup",

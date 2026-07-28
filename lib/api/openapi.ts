@@ -43,7 +43,8 @@ export function senderStackOpenApi(origin: string) {
                   properties: {
                     domain: {
                       type: "string",
-                      description: "A domain, URL, or work email.",
+                      description:
+                        "A public domain or URL. Email addresses are rejected; use /api/v1/email-lookups.",
                       examples: ["example.com"],
                     },
                   },
@@ -127,7 +128,7 @@ export function senderStackOpenApi(origin: string) {
           operationId: "createEmailLookup",
           summary: "Create an email exposure lookup",
           description:
-            "Creates an account-owned lookup and completes validation. The complete email address is sent to configured public lookup sources; no message is sent to the inbox.",
+            "Creates an account-owned lookup and completes validation. The complete email address is sent to HIBP and configured exact-address lookup sources; Gravatar receives only the MD5 hash computed locally. No message is sent to the inbox.",
           tags: ["Email lookups"],
           requestBody: {
             required: true,

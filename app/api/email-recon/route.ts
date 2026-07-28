@@ -20,6 +20,7 @@ import {
   runEmailReconStage,
   assembleEmailReconResult,
 } from "@/lib/email-recon/stages";
+import { buildGoogleProfileStageResult } from "@/lib/email-recon/google-profile";
 import { DnsClient } from "@/lib/recon/dns";
 import { requireWebAccess, webAccessError } from "@/lib/auth/web";
 import {
@@ -31,7 +32,7 @@ import {
 
 export const dynamic = "force-dynamic";
 
-const MAX_BODY_BYTES = 2_048;
+const MAX_BODY_BYTES = 32_768;
 
 export async function GET(request: Request): Promise<Response> {
   try {
@@ -144,6 +145,7 @@ export async function runEmailReconStageRequest(
 
     const payload = JSON.parse(bodyText) as {
       email?: unknown;
+      googleProfile?: unknown;
       scanId?: unknown;
       stage?: unknown;
     };
@@ -241,7 +243,13 @@ export async function runEmailReconStageRequest(
       );
     }
 
-    const stageResult = await runEmailReconStage(requestedStage, email);
+    const stageResult =
+      requestedStage === "email-google-profile" &&
+      payload.googleProfile !== undefined
+        ? buildGoogleProfileStageResult(email, payload.googleProfile, {
+            sourceLabel: "local GHunt bridge",
+          })
+        : await runEmailReconStage(requestedStage, email);
     session = await saveEmailReconStage(session.id, stageResult);
 
     let result: EmailReconResult | null = null;

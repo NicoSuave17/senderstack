@@ -8,6 +8,7 @@ import type {
 } from "@/lib/recon/types";
 import { detectChanges } from "@/lib/recon/changes";
 import { completedResultHistoryStatements } from "@/lib/history";
+import { reconcileCataloguedLearningCandidates } from "@/lib/learning";
 
 type DomainRow = {
   added_at: number;
@@ -84,6 +85,9 @@ export async function listInventory(
   canReviewLearning = false,
 ): Promise<InventoryResponse> {
   await ensureSchema();
+  if (canReviewLearning) {
+    await reconcileCataloguedLearningCandidates();
+  }
   const d1 = getD1();
   const domainQuery = userId
     ? d1

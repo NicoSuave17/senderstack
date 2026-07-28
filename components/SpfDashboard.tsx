@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DomainInventoryItem, InventoryResponse } from "@/lib/inventory";
 import type { LearningCandidate } from "@/lib/learning";
 import type { ReconResult, ReconStageId } from "@/lib/recon/types";
 import { TECHNOLOGY_CATEGORIES } from "@/lib/recon/types";
+import { isPlainEmailInput } from "@/lib/domain";
 import {
   DomainExportActions,
   DomainIntelligence,
@@ -58,6 +59,11 @@ type ScanStatusResponse = {
   status: "complete" | "failed" | "finalizing" | "running";
 };
 
+type EmailLookupRequest = {
+  email: string;
+  id: number;
+};
+
 const MAX_PARALLEL_SCAN_STAGES = 4;
 
 export function SpfDashboard() {
@@ -70,6 +76,9 @@ export function SpfDashboard() {
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [scanMode, setScanMode] = useState<"domain" | "email">("domain");
+  const [emailLookupRequest, setEmailLookupRequest] =
+    useState<EmailLookupRequest | null>(null);
+  const emailLookupRequestId = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -114,6 +123,18 @@ export function SpfDashboard() {
   async function checkDomain(value: string) {
     const submitted = value.trim();
     if (!submitted || checkingDomain) return;
+
+    if (isPlainEmailInput(submitted)) {
+      emailLookupRequestId.current += 1;
+      setEmailLookupRequest({
+        email: submitted.toLowerCase(),
+        id: emailLookupRequestId.current,
+      });
+      setDomainInput("");
+      setNotice(null);
+      setScanMode("email");
+      return;
+    }
 
     setNotice(null);
     setCheckingDomain(submitted);
@@ -242,7 +263,14 @@ export function SpfDashboard() {
             </button>
           </div>
           {scanMode === "email" ? (
-            <EmailReconPanel />
+            <EmailReconPanel
+              initialRequest={emailLookupRequest}
+              onInitialRequestHandled={(requestId) => {
+                setEmailLookupRequest((current) =>
+                  current?.id === requestId ? null : current,
+                );
+              }}
+            />
           ) : (
             <>
               <form
@@ -273,15 +301,19 @@ export function SpfDashboard() {
                     disabled={!domainInput.trim() || checkingDomain !== null}
                     type="submit"
                   >
-                    {checkingDomain ? "Scanning…" : "Scan domain"}
+                    {checkingDomain
+                      ? "Scanning…"
+                      : isPlainEmailInput(domainInput)
+                        ? "Look up email"
+                        : "Scan domain"}
                     <span aria-hidden="true">→</span>
                   </button>
                 </div>
               </form>
               <p className="scanner-hint">
-                Runs bounded, resumable public-record stages with no paid data
-                providers. Unknown fingerprints enter a learning queue instead
-                of becoming guesses.
+                {isPlainEmailInput(domainInput)
+                  ? "Email detected. Submitting will run the email exposure lookup, not the company-domain scan."
+                  : "Runs bounded, resumable public-record stages with no paid data providers. Unknown fingerprints enter a learning queue instead of becoming guesses."}
               </p>
               {scanProgress ? (
                 <div
@@ -421,7 +453,7 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
   const [message, setMessage] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const response = await fetch("/api/learning?limit=100", {
+    const response = await fetch("/api/learning?limit=250", {
       cache: "no-store",
     });
     const payload = (await response.json()) as {
@@ -437,7 +469,7 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
   useEffect(() => {
     if (expectedCount === 0) return;
     let cancelled = false;
-    void fetch("/api/learning?limit=100", { cache: "no-store" })
+    void fetch("/api/learning?limit=250", { cache: "no-store" })
       .then(async (response) => {
         const payload = (await response.json()) as {
           candidates?: LearningCandidate[];
@@ -531,7 +563,7 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
       {observed.length > 0 ? (
         <div className="learning-layout">
           <div className="learning-list" role="list">
-            {observed.slice(0, 40).map((candidate) => (
+            {observed.map((candidate) => (
               <button
                 className={
                   selectedId === candidate.id
@@ -566,6 +598,18 @@ function LearningQueue({ expectedCount }: { expectedCount: number }) {
               <div>
                 <span>Observed fingerprint</span>
                 <code>{selected.sample}</code>
+              </div>
+              <div>
+                <span>Associated domains</span>
+                {selected.domains.length > 0 ? (
+                  <div className="token-grid">
+                    {selected.domains.map((domain) => (
+                      <code key={domain}>{domain}</code>
+                    ))}
+                  </div>
+                ) : (
+                  <small>No associated domain was retained.</small>
+                )}
               </div>
               <label>
                 Verified provider name

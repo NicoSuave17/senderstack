@@ -1,4 +1,7 @@
-import { DomainInputError, normalizeDomainInput } from "@/lib/domain";
+import {
+  DomainInputError,
+  normalizeDomainScanInput,
+} from "@/lib/domain";
 import {
   listInventory,
   saveReconResult,
@@ -109,7 +112,7 @@ export async function runScanStageRequest(
       return Response.json({ error: "domain is required." }, { status: 400 });
     }
 
-    const domain = normalizeDomainInput(payload.domain);
+    const domain = normalizeDomainScanInput(payload.domain);
     let session: ReconScanSession;
     if (payload.scanId === undefined) {
       if (payload.stage !== undefined && payload.stage !== "foundation") {

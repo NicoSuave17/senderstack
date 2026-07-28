@@ -1,15 +1,23 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
+  EmailReconApiResponse,
   EmailReconHistoryItem,
   EmailReconResult,
   EmailReconStageId,
 } from "@/lib/email-recon/types";
+import { orchestrateEmailRecon } from "@/lib/email-recon/orchestrator";
 import {
   createEmailReconJsonExport,
   emailReconToCsv,
 } from "@/lib/email-recon/export";
+import {
+  fetchGhuntBridgeLookup,
+  isGhuntBridgeConfigured,
+  loadGhuntBridgeSettings,
+  type GhuntBridgeSettings,
+} from "@/lib/ghunt/browser";
 
 type Notice = {
   kind: "error" | "success";
@@ -21,22 +29,16 @@ type ScanProgress = {
   stage: EmailReconStageId;
 };
 
-type EmailReconApiResponse = {
-  complete: boolean;
-  completedStages: EmailReconStageId[];
-  email: string | null;
-  error?: string;
-  nextStage: EmailReconStageId | null;
-  progress: number;
-  readyStages: EmailReconStageId[];
-  result: EmailReconResult | null;
-  scanId: string;
-  stage: EmailReconStageId | null;
-  status: "complete" | "failed" | "finalizing" | "running";
-};
-
 type EmailReconHistoryResponse = {
   history?: EmailReconHistoryItem[];
+};
+
+type EmailReconPanelProps = {
+  initialRequest?: {
+    email: string;
+    id: number;
+  } | null;
+  onInitialRequestHandled?: (requestId: number) => void;
 };
 
 const STAGE_LABELS: Record<EmailReconStageId, string> = {
@@ -53,10 +55,6 @@ function stageLabel(stage: EmailReconStageId): string {
   return STAGE_LABELS[stage] ?? stage;
 }
 
-function pause(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 async function fetchEmailReconHistory(
   signal?: AbortSignal,
 ): Promise<EmailReconHistoryItem[] | null> {
@@ -69,24 +67,54 @@ async function fetchEmailReconHistory(
   return body.history ?? [];
 }
 
-export function EmailReconPanel() {
+export function EmailReconPanel({
+  initialRequest = null,
+  onInitialRequestHandled,
+}: EmailReconPanelProps = {}) {
   const [emailInput, setEmailInput] = useState("");
   const [checkingEmail, setCheckingEmail] = useState<string | null>(null);
   const [scanProgress, setScanProgress] = useState<ScanProgress | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [result, setResult] = useState<EmailReconResult | null>(null);
   const [history, setHistory] = useState<EmailReconHistoryItem[]>([]);
+  const [ghuntBridgeSettings, setGhuntBridgeSettings] =
+    useState<GhuntBridgeSettings | null>(null);
+  const handledInitialRequestId = useRef<number | null>(null);
+
+  useEffect(() => {
+    setGhuntBridgeSettings(loadGhuntBridgeSettings());
+  }, []);
 
   const runEmailReconStage = useCallback(
     async (
       email: string,
       scanId: string | undefined,
       stage: EmailReconStageId | undefined,
+      googleProfile?: unknown,
     ): Promise<EmailReconApiResponse> => {
+      const browserBridgeSettings =
+        ghuntBridgeSettings ?? loadGhuntBridgeSettings();
+      if (
+        stage === "email-google-profile" &&
+        browserBridgeSettings &&
+        isGhuntBridgeConfigured(browserBridgeSettings)
+      ) {
+        try {
+          const bridgeLookup = await fetchGhuntBridgeLookup(
+            browserBridgeSettings,
+            email,
+            AbortSignal.timeout(30_000),
+          );
+          googleProfile = bridgeLookup;
+        } catch {
+          // Fall back to the configured SenderStack backend for this stage.
+        }
+      }
+
       const response = await fetch("/api/email-recon", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email, scanId, stage }),
+        body: JSON.stringify({ email, googleProfile, scanId, stage }),
       });
       if (!response.ok) {
         const body = (await response.json().catch(() => ({}))) as {
@@ -96,7 +124,7 @@ export function EmailReconPanel() {
       }
       return (await response.json()) as EmailReconApiResponse;
     },
-    [],
+    [ghuntBridgeSettings],
   );
 
   const fetchScanStatus = useCallback(async (scanId: string) => {
@@ -165,44 +193,24 @@ export function EmailReconPanel() {
       setScanProgress({ percent: 2, stage: "email-foundation" });
 
       try {
-        const first = await runEmailReconStage(
-          submitted,
-          undefined,
-          "email-foundation",
-        );
-        const scanId = first.scanId;
-        let status = await fetchScanStatus(scanId);
-
-        while (status.status !== "complete") {
-          if (status.status === "failed") {
-            throw new Error("The email lookup failed.");
-          }
-          if (status.readyStages.length === 0) {
-            await pause(150);
-            status = await fetchScanStatus(scanId);
-            continue;
-          }
-
-          for (const activeStage of status.readyStages) {
+        const completed = await orchestrateEmailRecon({
+          email: submitted,
+          fetchStatus: fetchScanStatus,
+          onStage: (activeStage, progress) => {
             setScanProgress({
-              percent: status.progress,
+              percent: progress,
               stage: activeStage,
             });
-            await runEmailReconStage(submitted, scanId, activeStage);
-          }
-          status = await fetchScanStatus(scanId);
-        }
+          },
+          runStage: runEmailReconStage,
+        });
 
-        if (status.result) {
-          setResult(status.result);
-          void loadHistory();
-          setNotice({
-            kind: "success",
-            text: `Lookup complete for ${status.result.checkedEmail}.`,
-          });
-        } else {
-          throw new Error("The lookup completed but no result was returned.");
-        }
+        setResult(completed.result);
+        void loadHistory();
+        setNotice({
+          kind: "success",
+          text: `Lookup complete for ${completed.result.checkedEmail}.`,
+        });
       } catch (error) {
         setNotice({
           kind: "error",
@@ -218,6 +226,19 @@ export function EmailReconPanel() {
     },
     [checkingEmail, fetchScanStatus, loadHistory, runEmailReconStage],
   );
+
+  useEffect(() => {
+    if (
+      !initialRequest ||
+      handledInitialRequestId.current === initialRequest.id
+    ) {
+      return;
+    }
+    handledInitialRequestId.current = initialRequest.id;
+    setEmailInput(initialRequest.email);
+    onInitialRequestHandled?.(initialRequest.id);
+    void checkEmail(initialRequest.email);
+  }, [checkEmail, initialRequest, onInitialRequestHandled]);
 
   return (
     <div className="email-recon-panel">
@@ -262,6 +283,32 @@ export function EmailReconPanel() {
         sources, including Have I Been Pwned and Gravatar; no message is sent to
         the target inbox.
       </p>
+
+      <div
+        className={
+          ghuntBridgeSettings && isGhuntBridgeConfigured(ghuntBridgeSettings)
+            ? "ghunt-bridge-banner ghunt-bridge-banner-ready"
+            : "ghunt-bridge-banner"
+        }
+      >
+        <div>
+          <strong>
+            {ghuntBridgeSettings && isGhuntBridgeConfigured(ghuntBridgeSettings)
+              ? "Local GHunt bridge paired"
+              : "Google-profile enrichment is available"}
+          </strong>
+          <p>
+            {ghuntBridgeSettings && isGhuntBridgeConfigured(ghuntBridgeSettings)
+              ? `This browser will send the Google-profile stage to ${ghuntBridgeSettings.bridgeUrl} and SenderStack will store only the normalized result.`
+              : "Set up the local GHunt bridge in your account settings to use your own Google login for profile enrichment."}
+          </p>
+        </div>
+        <a href="/account">
+          {ghuntBridgeSettings && isGhuntBridgeConfigured(ghuntBridgeSettings)
+            ? "Edit pairing"
+            : "Set it up"}
+        </a>
+      </div>
 
       {scanProgress ? (
         <div
@@ -559,6 +606,28 @@ function EmailReconResultDisplay({ result }: { result: EmailReconResult }) {
                 ? ` (${result.googleProfile.workspaceDomain})`
                 : ""}
             </p>
+            <p>
+              <strong>Checked:</strong>{" "}
+              {formatProfileTimestamp(result.googleProfile.checkedAt)}
+            </p>
+            {result.googleProfile.lastProfileEdit ? (
+              <p>
+                <strong>Last profile edit:</strong>{" "}
+                {formatProfileTimestamp(result.googleProfile.lastProfileEdit)}
+              </p>
+            ) : null}
+            {result.googleProfile.servicesActivated.length > 0 ? (
+              <p>
+                <strong>Activated services:</strong>{" "}
+                {summarizeProfileValues(result.googleProfile.servicesActivated)}
+              </p>
+            ) : null}
+            {result.googleProfile.otherUsernames.length > 0 ? (
+              <p>
+                <strong>Other usernames:</strong>{" "}
+                {summarizeProfileValues(result.googleProfile.otherUsernames)}
+              </p>
+            ) : null}
             {result.googleProfile.calendarPublic ? (
               <p className="warning-text">
                 Calendar is public — exposure level:{" "}
@@ -705,6 +774,18 @@ function summarizeBreaches(result: EmailReconResult) {
 
 function safeEmailFileName(value: string): string {
   return value.replace(/[^a-z0-9@._-]+/gi, "-").replace(/^-+|-+$/g, "");
+}
+
+function formatProfileTimestamp(value: string): string {
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleString();
+}
+
+function summarizeProfileValues(values: string[], limit = 5): string {
+  if (values.length <= limit) {
+    return values.join(", ");
+  }
+  return `${values.slice(0, limit).join(", ")} +${values.length - limit} more`;
 }
 
 function downloadEmailFile(name: string, content: string, type: string) {

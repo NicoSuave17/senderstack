@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runPublicIntelligenceStage } from "../lib/recon/intelligence";
+import {
+  extractJavaScriptImports,
+  runPublicIntelligenceStage,
+  selectRepresentativePageUrls,
+} from "../lib/recon/intelligence";
 import type {
   DnsQueryResult,
   DnsRecordType,
@@ -84,6 +88,21 @@ test("captures uncatalogued DNS fingerprints for learning without inventing a pr
         responseCode: 0,
         type: "CNAME",
       },
+      {
+        authenticatedData: false,
+        authorityRecords: [],
+        name: "gtme.business",
+        records: [
+          {
+            data: "openai-domain-verification=public-token",
+            name: "gtme.business",
+            ttl: 300,
+            type: "TXT",
+          },
+        ],
+        responseCode: 0,
+        type: "TXT",
+      },
     ],
     lookupCount: 1,
     mailRecords: [],
@@ -106,6 +125,443 @@ test("captures uncatalogued DNS fingerprints for learning without inventing a pr
       value: "tenant.unknown-provider.example",
     },
   ]);
+});
+
+test("does not relearn built-in DNS providers or first-party script hosts", async () => {
+  const foundation: ReconStageResult = {
+    dkim: [],
+    domain: "gtme.business",
+    foundation: [
+      {
+        authenticatedData: false,
+        authorityRecords: [],
+        name: "gtme.business",
+        records: [
+          {
+            data: "curitiba.ns.porkbun.com",
+            name: "gtme.business",
+            ttl: 300,
+            type: "NS",
+          },
+        ],
+        responseCode: 0,
+        type: "NS",
+      },
+      {
+        authenticatedData: false,
+        authorityRecords: [],
+        name: "gtme.business",
+        records: [
+          {
+            data: "10 smtp.google.com",
+            name: "gtme.business",
+            ttl: 300,
+            type: "MX",
+          },
+        ],
+        responseCode: 0,
+        type: "MX",
+      },
+      {
+        authenticatedData: false,
+        authorityRecords: [],
+        name: "shop.gtme.business",
+        records: [
+          {
+            data: "shops.myshopify.com",
+            name: "shop.gtme.business",
+            ttl: 300,
+            type: "CNAME",
+          },
+        ],
+        responseCode: 0,
+        type: "CNAME",
+      },
+    ],
+    lookupCount: 4,
+    mailRecords: [],
+    serviceRecords: [],
+    spf: null,
+    stage: "foundation",
+    technologies: [],
+    warnings: [],
+    website: null,
+  };
+  const webDeep: ReconStageResult = {
+    ...foundation,
+    foundation: [],
+    intelligence: {
+      web: {
+        analyticsIds: [],
+        apiEndpoints: [],
+        cookieNames: ["_cfuvid", "_merchant_essential"],
+        faviconHash: null,
+        headers: {},
+        hreflangs: [],
+        metadata: {},
+        paths: [],
+        robotsPaths: [],
+        scriptSources: [
+          "https://gtme.business/_astro/ConsentBanner.js",
+          "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+        ],
+        sitemapUrls: [],
+      },
+    },
+    lookupCount: 0,
+    stage: "web-deep",
+  };
+
+  const outcome = await runPublicIntelligenceStage(
+    "gtme.business",
+    "learning",
+    {
+      priorStageResults: { foundation, "web-deep": webDeep },
+    },
+  );
+
+  assert.deepEqual(outcome.intelligence.unknownFingerprints, []);
+});
+
+test("extracts PostHog usage and other provider signals from fetched bundles", async () => {
+  const scriptUrl = "https://app.example.test/assets/ConsentBanner.js";
+  const importedUrl =
+    "https://app.example.test/assets/chunks/vendor-observability.js";
+  const prior: ReconStageResult = {
+    dkim: [],
+    domain: "example.test",
+    foundation: [],
+    intelligence: {
+      web: {
+        analyticsIds: [],
+        apiEndpoints: [],
+        cookieNames: [],
+        faviconHash: null,
+        headers: {},
+        hreflangs: [],
+        metadata: {},
+        paths: [],
+        robotsPaths: [],
+        scriptSources: [scriptUrl],
+        sitemapUrls: [],
+      },
+    },
+    lookupCount: 0,
+    mailRecords: [],
+    serviceRecords: [],
+    spf: null,
+    stage: "web-deep",
+    technologies: [],
+    warnings: [],
+    website: null,
+  };
+  const body = `
+    const project = "phc_public_project_identifier";
+    const ingestion = "https://us.i.posthog.com";
+    const app = "https://us.posthog.com";
+    posthog.init(project, {
+      api_host: ingestion,
+      capture_pageview: true,
+      capture_pageleave: true,
+      autocapture: true,
+      person_profiles: "identified_only",
+      persistence: "localStorage+cookie"
+    });
+    const chat = "https://client.crisp.chat/l.js";
+    Symbol.for("react.element");
+  `;
+  const outcome = await runPublicIntelligenceStage(
+    "example.test",
+    "js-analysis",
+    {
+      priorStageResults: { "web-deep": prior },
+      publicFetcher: (async (input: URL | RequestInfo) => {
+        const url = new URL(input instanceof URL ? input : input.toString());
+        return new Response(
+          url.toString() === scriptUrl
+            ? `import "./chunks/vendor-observability.js";`
+            : body,
+          {
+            headers: { "content-type": "application/javascript" },
+            status: 200,
+          },
+        );
+      }) as typeof fetch,
+      resolveAddresses: async () => ["93.184.216.34"],
+    },
+  );
+  const ids = outcome.technologies.map((technology) => technology.id);
+  const postHog = outcome.technologies.find(
+    (technology) => technology.id === "posthog",
+  );
+
+  for (const expected of ["crisp", "posthog", "react"]) {
+    assert.ok(ids.includes(expected), `expected ${expected}`);
+  }
+  assert.equal(postHog?.evidence[0]?.details?.["Page views"], "Enabled");
+  assert.equal(postHog?.evidence[0]?.details?.Autocapture, "Enabled");
+  assert.equal(
+    postHog?.evidence[0]?.details?.["Person profiles"],
+    "identified_only",
+  );
+  assert.match(postHog?.evidence[0]?.value ?? "", /phc_\[redacted\]/);
+  assert.equal(
+    postHog?.evidence.some((item) =>
+      item.value.includes("phc_public_project_identifier"),
+    ),
+    false,
+  );
+  assert.equal(outcome.intelligence.web?.jsAnalysis?.fetchedScriptCount, 2);
+  assert.equal(outcome.intelligence.web?.jsAnalysis?.discoveredImportCount, 1);
+  assert.deepEqual(outcome.intelligence.web?.jsAnalysis?.scannedUrls, [
+    scriptUrl,
+    importedUrl,
+  ]);
+  assert.equal(outcome.intelligence.web?.jsAnalysis?.truncated, false);
+});
+
+test("bounds JavaScript dependency traversal and reports incomplete coverage", async () => {
+  const scriptUrl = "https://example.test/assets/main.js";
+  const imports = Array.from(
+    { length: 30 },
+    (_, index) => `import "./chunks/chunk-${index}.js";`,
+  ).join("\n");
+  let requestCount = 0;
+  const prior: ReconStageResult = {
+    dkim: [],
+    domain: "example.test",
+    foundation: [],
+    intelligence: {
+      web: {
+        analyticsIds: [],
+        apiEndpoints: [],
+        cookieNames: [],
+        faviconHash: null,
+        headers: {},
+        hreflangs: [],
+        metadata: {},
+        paths: [],
+        robotsPaths: [],
+        scriptSources: [scriptUrl],
+        sitemapUrls: [],
+      },
+    },
+    lookupCount: 0,
+    mailRecords: [],
+    serviceRecords: [],
+    spf: null,
+    stage: "web-deep",
+    technologies: [],
+    warnings: [],
+    website: null,
+  };
+
+  const outcome = await runPublicIntelligenceStage(
+    "example.test",
+    "js-analysis",
+    {
+      priorStageResults: { "web-deep": prior },
+      publicFetcher: (async (input: URL | RequestInfo) => {
+        requestCount += 1;
+        const url = new URL(input instanceof URL ? input : input.toString());
+        return new Response(url.toString() === scriptUrl ? imports : "export {};", {
+          headers: { "content-type": "application/javascript" },
+          status: 200,
+        });
+      }) as typeof fetch,
+      resolveAddresses: async () => ["93.184.216.34"],
+    },
+  );
+
+  const summary = outcome.intelligence.web?.jsAnalysis;
+  assert.equal(requestCount, 16);
+  assert.equal(summary?.attemptedScriptCount, 16);
+  assert.equal(summary?.fetchedScriptCount, 16);
+  assert.equal(summary?.discoveredImportCount, 30);
+  assert.equal(summary?.resourceLimit, 16);
+  assert.equal(summary?.truncated, true);
+});
+
+test("keeps combined DNS safety checks and JavaScript fetches within 48 subrequests", async () => {
+  const scriptSources = Array.from(
+    { length: 16 },
+    (_, index) => `https://cdn-${index}.example.test/app.js`,
+  );
+  let dnsRequests = 0;
+  let publicRequests = 0;
+  const prior: ReconStageResult = {
+    dkim: [],
+    domain: "example.test",
+    foundation: [],
+    intelligence: {
+      web: {
+        analyticsIds: [],
+        apiEndpoints: [],
+        cookieNames: [],
+        faviconHash: null,
+        headers: {},
+        hreflangs: [],
+        metadata: {},
+        paths: [],
+        robotsPaths: [],
+        scriptSources,
+        sitemapUrls: [],
+      },
+    },
+    lookupCount: 0,
+    mailRecords: [],
+    serviceRecords: [],
+    spf: null,
+    stage: "web-deep",
+    technologies: [],
+    warnings: [],
+    website: null,
+  };
+
+  const outcome = await runPublicIntelligenceStage(
+    "example.test",
+    "js-analysis",
+    {
+      fetcher: (async (input: URL | RequestInfo) => {
+        dnsRequests += 1;
+        const url = new URL(input instanceof URL ? input : input.toString());
+        const type = (url.searchParams.get("type") ?? "A") as DnsRecordType;
+        return type === "A"
+          ? Response.json({
+              AD: false,
+              Answer: [
+                {
+                  TTL: 300,
+                  data: "93.184.216.34",
+                  name: `${url.searchParams.get("name")}.`,
+                  type: TYPE_CODES.A,
+                },
+              ],
+              Status: 0,
+            })
+          : Response.json({ AD: false, Status: 0 });
+      }) as typeof fetch,
+      priorStageResults: { "web-deep": prior },
+      publicFetcher: (async () => {
+        publicRequests += 1;
+        return new Response("export {};", {
+          headers: { "content-type": "application/javascript" },
+          status: 200,
+        });
+      }) as typeof fetch,
+      useSharedCache: false,
+    },
+  );
+
+  assert.equal(dnsRequests, 32);
+  assert.equal(publicRequests, 16);
+  assert.equal(dnsRequests + publicRequests, 48);
+  assert.equal(outcome.intelligence.web?.jsAnalysis?.fetchedScriptCount, 16);
+});
+
+test("extracts only resolvable public JavaScript import specifiers", () => {
+  assert.deepEqual(
+    extractJavaScriptImports(
+      `
+        import "./entry.js";
+        export { helper } from "../shared/helper.mjs";
+        const lazy = import("/chunks/lazy.js");
+        import React from "react";
+        import("data:text/javascript,alert(1)");
+        import("http://insecure.test/file.js");
+      `,
+      "https://example.test/assets/app.js",
+    ),
+    [
+      "https://example.test/assets/entry.js",
+      "https://example.test/chunks/lazy.js",
+      "https://example.test/shared/helper.mjs",
+    ],
+  );
+});
+
+test("selects distinct high-value page templates from same-site URLs", () => {
+  assert.deepEqual(
+    selectRepresentativePageUrls(
+      [
+        "https://example.test/blog/one",
+        "https://example.test/pricing",
+        "https://example.test/login",
+        "https://example.test/product",
+        "https://example.test/pricing?campaign=two",
+        "https://outside.test/pricing",
+        "https://example.test/assets/app.js",
+      ],
+      "example.test",
+      "https://www.example.test/",
+      3,
+    ),
+    [
+      "https://example.test/pricing",
+      "https://example.test/login",
+      "https://example.test/product",
+    ],
+  );
+});
+
+test("detects technology found only on a representative same-site page", async () => {
+  const outcome = await runPublicIntelligenceStage(
+    "example.test",
+    "web-deep",
+    {
+      priorStageResults: {},
+      publicFetcher: (async (input: URL | RequestInfo) => {
+        const url = new URL(input instanceof URL ? input : input.toString());
+        if (url.pathname === "/") {
+          return new Response(
+            `<html><body><a href="/pricing">Pricing</a></body></html>`,
+            { headers: { "content-type": "text/html" }, status: 200 },
+          );
+        }
+        if (url.pathname === "/sitemap.xml") {
+          return new Response(
+            [
+              "<urlset>",
+              "<url><loc>https://example.test/pricing</loc></url>",
+              "<url><loc>https://example.test/login</loc></url>",
+              "<url><loc>https://example.test/product</loc></url>",
+              "</urlset>",
+            ].join(""),
+            { headers: { "content-type": "application/xml" }, status: 200 },
+          );
+        }
+        if (url.pathname === "/pricing") {
+          return new Response(
+            `<html><head><script src="https://cdn.cookielaw.org/scripttemplates/otSDKStub.js"></script></head></html>`,
+            { headers: { "content-type": "text/html" }, status: 200 },
+          );
+        }
+        if (url.pathname === "/login" || url.pathname === "/product") {
+          return new Response("<html><body>Public page</body></html>", {
+            headers: { "content-type": "text/html" },
+            status: 200,
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) as typeof fetch,
+      resolveAddresses: async () => ["93.184.216.34"],
+    },
+  );
+
+  assert.deepEqual(outcome.intelligence.web?.scannedPages, [
+    "https://example.test/",
+    "https://example.test/pricing",
+    "https://example.test/login",
+    "https://example.test/product",
+  ]);
+  assert.ok(
+    outcome.technologies.some((technology) => technology.id === "onetrust"),
+  );
+  assert.ok(
+    outcome.intelligence.web?.scriptSources.includes(
+      "https://cdn.cookielaw.org/scripttemplates/otSDKStub.js",
+    ),
+  );
 });
 
 test("blocks private targets before making an HTTP request", async () => {

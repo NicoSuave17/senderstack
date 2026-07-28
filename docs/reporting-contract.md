@@ -20,6 +20,12 @@ Source and collection warnings are separate from configuration, posture, and
 safety findings. A source outage must not lower a domain security grade or
 create a false absence/removal.
 
+A client transport failure is not proof that a scan failed. The browser must
+use the latest successful stage response as authoritative and reconcile the
+saved scan state after an interrupted request before presenting a terminal
+failure. A completed saved result must be displayed even when its final response
+was interrupted.
+
 ## Evidence requirements
 
 Each reportable finding should retain:
@@ -66,7 +72,7 @@ The report must expose:
 ## Privacy
 
 Domain scans use public DNS and bounded public HTTPS requests. Email exposure
-lookups send the complete address to the named public sources shown before the
-lookup starts, including the public HIBP lookup and Gravatar when those stages
-run. SenderStack does not send an email or authenticate to the target account.
-Optional sources that are disabled are reported as `not-configured`.
+lookups send the complete address to HIBP and configured exact-address sources
+shown before the lookup starts. Gravatar receives only the MD5 hash computed
+locally. SenderStack does not send an email or authenticate to the target
+account. Optional sources that are disabled are reported as `not-configured`.

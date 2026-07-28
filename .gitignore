@@ -42,3 +42,6 @@ next-env.d.ts
 /outputs/
 /work/
 /graphify-out/
+/.senderstack/ghunt/
+/.omo/
+/.sisyphus/

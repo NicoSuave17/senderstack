@@ -40,6 +40,14 @@ const CLAUDE_CONFIG = `claude mcp add-json --scope user senderstack '{
   }
 }'`;
 
+const GHUNT_SETUP = `npm run ghunt:setup
+npm run ghunt:login -- --profile default
+npm run ghunt:bridge -- --profile default --host 127.0.0.1 --port 8787 --token "your-bridge-secret"`;
+
+const GHUNT_WIRING = `Account → Google profile connector
+Bridge URL: http://127.0.0.1:8787
+Pairing token: your-bridge-secret`;
+
 export default function ApiDocsPage() {
   return (
     <main className="app-shell">
@@ -57,9 +65,10 @@ export default function ApiDocsPage() {
       </header>
 
       <div className="docs-shell">
-        <aside className="docs-nav">
+          <aside className="docs-nav">
           <strong>API reference</strong>
           <a href="#quickstart">Quickstart</a>
+          <a href="#ghunt-bridge">GHunt bridge</a>
           <a href="#scan-workflow">Scan workflow</a>
           <a href="#endpoints">Endpoints</a>
           <a href="#limits">Limits</a>
@@ -89,17 +98,47 @@ export default function ApiDocsPage() {
             <h2>Create your first scan</h2>
             <p>
               Send the key as a Bearer token. API key secrets are shown once
-              and can be revoked independently from the developer account.
+              and can be revoked independently from the developer account. The
+              scan endpoint accepts a public domain or URL; it rejects email
+              addresses so they cannot be silently converted into a company
+              domain scan.
             </p>
             <CodeBlock value={CURL_CREATE} />
             <h3>Look up public email exposure</h3>
             <p>
               The full address is sent to the public lookup sources named in
               the result coverage, including HIBP when that stage runs.
-              SenderStack does not send an email or authenticate to the target
-              account.
+              Gravatar receives only the MD5 hash computed locally. SenderStack
+              does not send an email or authenticate to the target account.
             </p>
             <CodeBlock value={CURL_EMAIL} />
+          </section>
+
+          <section className="docs-section" id="ghunt-bridge">
+            <p className="section-kicker">Optional Google profile bridge</p>
+            <h2>Use GHunt with your own Google account</h2>
+            <p>
+              SenderStack can read Google-profile evidence through a local
+              GHunt bridge. Your Google login stays on your machine. The app
+              only receives the normalized profile response from the bridge
+              after your browser passes it back to SenderStack.
+            </p>
+            <CodeBlock value={GHUNT_SETUP} />
+            <p>
+              If your local Python is older than GHunt&apos;s minimum,
+              <code>npm run ghunt:setup</code> will use <code>uv</code> to
+              download a compatible Python 3.11 environment automatically.
+            </p>
+            <p>
+              Save the bridge details in your account settings, then SenderStack
+              will use them automatically during the email-profile stage:
+            </p>
+            <CodeBlock value={GHUNT_WIRING} />
+            <p className="docs-source-note">
+              GHunt stores its own session under
+              <code> .senderstack/ghunt/profiles/&lt;profile&gt; </code> and
+              keeps the Google credentials outside SenderStack&apos;s database.
+            </p>
           </section>
 
           <section className="docs-section" id="scan-workflow">

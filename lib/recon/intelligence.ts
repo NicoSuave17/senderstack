@@ -1,10 +1,18 @@
 import {
   CNAME_RULES,
   IP_RULES,
+  MX_RULES,
+  NS_RULES,
+  TXT_RULES,
   detectionsFromRules,
   mergeTechnologies,
   technologyFromEvidence,
 } from "./catalog";
+import {
+  detectProviderTechnologies,
+  providerRecognizesObservation,
+  type ProviderObservation,
+} from "./provider-registry";
 import { DnsClient, mapWithConcurrency, type DnsClientOptions } from "./dns";
 import {
   DNS_BRUTE_STAGE_IDS,
@@ -14,6 +22,7 @@ import {
   type DiscoveredHost,
   type DnsQueryResult,
   type HistoricalUrl,
+  type JavaScriptAnalysisSummary,
   type PackageRecord,
   type PathProbeRecord,
   type PublicIntelligence,
@@ -32,12 +41,19 @@ import {
   safeFetchPublic,
   type PublicFetchResult,
 } from "@/lib/web/safe-fetch";
+import { analyzeWebsiteHtml } from "@/lib/web/scanner";
 
 const CT_RESOLUTION_LIMIT = 21;
 const DNS_BRUTE_STAGE_SIZE = 23;
 const MAX_CT_HOSTS = 1_000;
-const MAX_JS_BUNDLES = 5;
 const MAX_JS_BYTES = 500_000;
+const MAX_JS_DEPTH = 2;
+const MAX_JS_RESOURCES = 16;
+const MAX_JS_SOURCE_MAPS = 4;
+const MAX_JS_TOTAL_BYTES = 2_000_000;
+const MAX_REPRESENTATIVE_PAGES = 3;
+const MAX_REPRESENTATIVE_PAGE_BYTES = 1_000_000;
+const MAX_STAGE_SUBREQUESTS = 48;
 const MAX_WAYBACK_URLS = 200;
 
 const SENSITIVE_LABELS = new Set([
@@ -144,12 +160,12 @@ export async function runPublicIntelligenceStage(
   if (stage === "paths-1" || stage === "paths-2") {
     return runPathsStage(domain, stage, options);
   }
-  if (stage === "js-analysis") return runJsStage(options);
+  if (stage === "js-analysis") return runJsStage(domain, options);
   if (stage === "wayback") return runWaybackStage(domain, options);
   if (stage === "packages") return runPackageStage(domain, options);
   if (stage === "whois") return runWhoisStage(domain, options);
   if (stage === "cve") return runCveStage(options);
-  if (stage === "learning") return runLearningStage(options);
+  if (stage === "learning") return runLearningStage(domain, options);
   throw new Error(`No public intelligence runner exists for ${stage}.`);
 }
 
@@ -490,6 +506,8 @@ async function runWebDeepStage(
   const context = stageContext(options);
   const web = emptyWebProfile();
   const technologies: DetectedTechnology[] = [];
+  let homepageUrl: string | null = null;
+  let homepageLinks: string[] = [];
 
   try {
     const homepage = await fetchResource(`https://${domain}/`, context, {
@@ -497,6 +515,15 @@ async function runWebDeepStage(
       maxBytes: 1_500_000,
     });
     const html = decodeBody(homepage.body);
+    homepageUrl = homepage.finalUrl;
+    homepageLinks = extractAttributeUrls(
+      html,
+      "a",
+      "href",
+      homepage.finalUrl,
+      250,
+    );
+    web.scannedPages = [homepage.finalUrl];
     web.headers = securityHeaders(homepage.headers);
     web.scriptSources = extractAttributeUrls(html, "script", "src", homepage.finalUrl, 100);
     web.apiEndpoints = extractApiEndpoints(html);
@@ -504,6 +531,37 @@ async function runWebDeepStage(
     web.hreflangs = extractHreflangs(html);
     web.metadata = extractMetadata(html);
     web.cookieNames = extractCookieNames(homepage.headers);
+    technologies.push(
+      ...detectProviderTechnologies([
+        ...web.scriptSources.map(
+          (value) =>
+            ({
+              query: `GET ${homepage.finalUrl}`,
+              recordType: "HTML",
+              signal: "script-src",
+              value,
+            }) satisfies ProviderObservation,
+        ),
+        ...Object.entries(web.metadata).map(
+          ([key, value]) =>
+            ({
+              query: `meta[${key}] at ${homepage.finalUrl}`,
+              recordType: "HTML",
+              signal: "metadata",
+              value: `${key}: ${value}`,
+            }) satisfies ProviderObservation,
+        ),
+        ...web.cookieNames.map(
+          (value) =>
+            ({
+              query: `GET ${homepage.finalUrl}`,
+              recordType: "HTTP",
+              signal: "cookie",
+              value,
+            }) satisfies ProviderObservation,
+        ),
+      ]),
+    );
     technologies.push(...analyzeSecurityHeaders(domain, homepage.headers));
     technologies.push(...analyzeCookies(domain, homepage.headers));
     technologies.push(...analyzePassiveWaf(domain, homepage.headers));
@@ -562,6 +620,80 @@ async function runWebDeepStage(
     }
   } catch (error) {
     context.warnings.add(`sitemap.xml: ${errorMessage(error)}`);
+  }
+
+  if (homepageUrl) {
+    const pageUrls = selectRepresentativePageUrls(
+      [...web.sitemapUrls, ...homepageLinks],
+      domain,
+      homepageUrl,
+      MAX_REPRESENTATIVE_PAGES,
+    );
+    for (const pageUrl of pageUrls) {
+      try {
+        const page = await fetchResource(pageUrl, context, {
+          headers: { accept: "text/html,application/xhtml+xml" },
+          maxBytes: MAX_REPRESENTATIVE_PAGE_BYTES,
+        });
+        if (
+          page.statusCode < 200 ||
+          page.statusCode >= 400 ||
+          !isAllowedPageHost(page.finalUrl, domain, homepageUrl)
+        ) {
+          continue;
+        }
+        const html = decodeBody(page.body);
+        if (!looksLikeHtmlDocument(html, page.headers)) continue;
+
+        web.scannedPages = unique([
+          ...(web.scannedPages ?? []),
+          page.finalUrl,
+        ]);
+        web.scriptSources = unique([
+          ...web.scriptSources,
+          ...extractAttributeUrls(
+            html,
+            "script",
+            "src",
+            page.finalUrl,
+            100,
+          ),
+        ]).slice(0, 300);
+        web.apiEndpoints = unique([
+          ...web.apiEndpoints,
+          ...extractApiEndpoints(html),
+        ]).slice(0, 250);
+        web.analyticsIds = unique([
+          ...web.analyticsIds,
+          ...extractAnalyticsIds(html),
+        ]).slice(0, 100);
+        web.hreflangs = unique([
+          ...web.hreflangs,
+          ...extractHreflangs(html),
+        ]).slice(0, 100);
+
+        const cookieNames = extractCookieNames(page.headers);
+        web.cookieNames = unique([...web.cookieNames, ...cookieNames]);
+        technologies.push(
+          ...analyzeWebsiteHtml(html, page.finalUrl, page.headers).technologies,
+          ...detectProviderTechnologies(
+            cookieNames.map(
+              (value) =>
+                ({
+                  query: `GET ${page.finalUrl}`,
+                  recordType: "HTTP",
+                  signal: "cookie",
+                  value,
+                }) satisfies ProviderObservation,
+            ),
+          ),
+        );
+      } catch (error) {
+        context.warnings.add(
+          `Representative page ${pageUrl}: ${errorMessage(error)}`,
+        );
+      }
+    }
   }
 
   try {
@@ -654,6 +786,7 @@ async function runPathsStage(
 }
 
 async function runJsStage(
+  domain: string,
   options: IntelligenceOptions,
 ): Promise<IntelligenceStageOutcome> {
   const context = stageContext(options);
@@ -661,27 +794,86 @@ async function runJsStage(
   const technologies: DetectedTechnology[] = [];
   const apiEndpoints = new Set(web.apiEndpoints);
   const analyticsIds = new Set(web.analyticsIds);
+  const entryScripts = prioritizeScriptUrls(web.scriptSources, domain);
+  const queue = entryScripts.map((url) => ({ depth: 0, url }));
+  const queued = new Set(entryScripts);
+  const attempted = new Set<string>();
+  const discoveredImports = new Set<string>();
+  const scannedUrls: string[] = [];
+  let bytesInspected = 0;
+  let fetchedScriptCount = 0;
+  let maxDepthReached = 0;
+  let sourceMapAttempts = 0;
+  let sourceMapCount = 0;
+  let truncated = false;
 
-  for (const scriptUrl of web.scriptSources.slice(0, MAX_JS_BUNDLES)) {
+  while (
+    queue.length > 0 &&
+    attempted.size < MAX_JS_RESOURCES &&
+    bytesInspected < MAX_JS_TOTAL_BYTES &&
+    context.remainingSubrequests() > 0
+  ) {
+    queue.sort(
+      (left, right) =>
+        scriptPriority(right.url, domain) -
+          scriptPriority(left.url, domain) ||
+        left.depth - right.depth ||
+        left.url.localeCompare(right.url),
+    );
+    const candidate = queue.shift();
+    if (!candidate || attempted.has(candidate.url)) continue;
+    attempted.add(candidate.url);
     try {
-      const script = await fetchResource(scriptUrl, context, {
+      const remainingBytes = MAX_JS_TOTAL_BYTES - bytesInspected;
+      const script = await fetchResource(candidate.url, context, {
         headers: { accept: "application/javascript,text/javascript,*/*;q=0.1" },
-        maxBytes: MAX_JS_BYTES,
+        maxBytes: Math.min(MAX_JS_BYTES, remainingBytes),
       });
+      if (
+        script.statusCode < 200 ||
+        script.statusCode >= 300 ||
+        script.body.byteLength === 0
+      ) {
+        continue;
+      }
       const body = decodeBody(script.body);
+      bytesInspected += script.body.byteLength;
+      fetchedScriptCount += 1;
+      maxDepthReached = Math.max(maxDepthReached, candidate.depth);
+      scannedUrls.push(script.finalUrl);
+      if (script.truncated) truncated = true;
       for (const endpoint of extractApiEndpoints(body)) apiEndpoints.add(endpoint);
       for (const id of extractAnalyticsIds(body)) analyticsIds.add(id);
-      technologies.push(...analyzeJsBody(scriptUrl, body));
+      technologies.push(...analyzeJsBody(script.finalUrl, body));
+
+      if (candidate.depth < MAX_JS_DEPTH) {
+        for (const importedUrl of extractJavaScriptImports(
+          body,
+          script.finalUrl,
+        )) {
+          discoveredImports.add(importedUrl);
+          if (attempted.has(importedUrl) || queued.has(importedUrl)) continue;
+          queue.push({ depth: candidate.depth + 1, url: importedUrl });
+          queued.add(importedUrl);
+        }
+      }
 
       const sourceMap = body.match(/[#@]\s*sourceMappingURL=([^\s*]+)/i)?.[1];
-      if (sourceMap) {
-        const mapUrl = new URL(sourceMap, script.finalUrl).toString();
+      if (
+        sourceMap &&
+        sourceMapAttempts < MAX_JS_SOURCE_MAPS &&
+        context.remainingSubrequests() > 0
+      ) {
+        const mapUrl = normalizeScriptUrl(sourceMap, script.finalUrl);
+        if (!mapUrl) continue;
+        sourceMapAttempts += 1;
         try {
           const map = await fetchResource(mapUrl, context, {
             headers: { accept: "application/json,*/*;q=0.1" },
             maxBytes: MAX_JS_BYTES,
           });
           if (map.statusCode === 200 && map.body.byteLength > 0) {
+            sourceMapCount += 1;
             technologies.push(
               securityFinding(
                 `source-map-${slug(new URL(mapUrl).pathname)}`,
@@ -705,9 +897,36 @@ async function runJsStage(
         }
       }
     } catch (error) {
-      context.warnings.add(`JavaScript ${scriptUrl}: ${errorMessage(error)}`);
+      context.warnings.add(
+        `JavaScript ${candidate.url}: ${errorMessage(error)}`,
+      );
+      if (context.remainingSubrequests() === 0) {
+        truncated = true;
+        break;
+      }
     }
   }
+
+  if (
+    queue.length > 0 ||
+    attempted.size >= MAX_JS_RESOURCES ||
+    bytesInspected >= MAX_JS_TOTAL_BYTES ||
+    context.remainingSubrequests() === 0
+  ) {
+    truncated = true;
+  }
+  const jsAnalysis: JavaScriptAnalysisSummary = {
+    attemptedScriptCount: attempted.size,
+    bytesInspected,
+    discoveredImportCount: discoveredImports.size,
+    entryScriptCount: entryScripts.length,
+    fetchedScriptCount,
+    maxDepthReached,
+    resourceLimit: MAX_JS_RESOURCES,
+    scannedUrls: unique(scannedUrls),
+    sourceMapCount,
+    truncated,
+  };
 
   return outcome(
     context,
@@ -716,6 +935,7 @@ async function runJsStage(
         ...web,
         analyticsIds: [...analyticsIds].slice(0, 100),
         apiEndpoints: [...apiEndpoints].slice(0, 250),
+        jsAnalysis,
       },
     },
     technologies,
@@ -999,6 +1219,7 @@ async function runCveStage(
 }
 
 function runLearningStage(
+  domain: string,
   options: IntelligenceOptions,
 ): IntelligenceStageOutcome {
   const knownTechnologies = Object.values(options.priorStageResults).flatMap(
@@ -1025,11 +1246,7 @@ function runLearningStage(
                 ? "txt-prefix"
                 : null;
       if (!type) continue;
-      if (
-        knownEvidence.some(
-          (item) => item.query === query.name && item.value === record.data,
-        )
-      ) {
+      if (recordIsCatalogued(record.type, query.name, record.data)) {
         continue;
       }
       const value =
@@ -1052,6 +1269,17 @@ function runLearningStage(
     } catch {
       continue;
     }
+    if (hostname === domain || hostname.endsWith(`.${domain}`)) continue;
+    if (
+      providerRecognizesObservation({
+        query: `script[src] at https://${domain}/`,
+        recordType: "HTML",
+        signal: "script-src",
+        value: script,
+      })
+    ) {
+      continue;
+    }
     if (
       knownEvidence.some(
         (item) => item.signal === "script-src" && item.value.includes(hostname),
@@ -1066,6 +1294,16 @@ function runLearningStage(
     });
   }
   for (const cookie of web.cookieNames) {
+    if (
+      providerRecognizesObservation({
+        query: `Set-Cookie at https://${domain}/`,
+        recordType: "HTTP",
+        signal: "cookie",
+        value: cookie,
+      })
+    ) {
+      continue;
+    }
     if (knownEvidence.some((item) => item.signal === "cookie" && item.match === cookie)) {
       continue;
     }
@@ -1088,12 +1326,34 @@ function runLearningStage(
 type StageContext = {
   client: DnsClient;
   fetcher: typeof fetch;
+  remainingSubrequests: () => number;
   resolveAddresses: (hostname: string) => Promise<string[]>;
   warnings: Set<string>;
 };
 
 function stageContext(options: IntelligenceOptions): StageContext {
-  const client = new DnsClient(options);
+  let subrequestCount = 0;
+  const budgetedFetcher = (
+    baseFetcher: typeof fetch,
+    source: string,
+  ): typeof fetch =>
+    (async (input: URL | RequestInfo, init?: RequestInit) => {
+      if (subrequestCount >= MAX_STAGE_SUBREQUESTS) {
+        throw new Error(
+          `The ${source} request was skipped because this stage reached its ${MAX_STAGE_SUBREQUESTS}-subrequest safety limit.`,
+        );
+      }
+      subrequestCount += 1;
+      return baseFetcher(input, init);
+    }) as typeof fetch;
+  const client = new DnsClient({
+    cacheTtlSeconds: options.cacheTtlSeconds,
+    endpoint: options.endpoint,
+    fetcher: budgetedFetcher(options.fetcher ?? fetch, "DNS"),
+    maxQuestions: options.maxQuestions,
+    timeoutMs: options.timeoutMs,
+    useSharedCache: options.useSharedCache ?? options.fetcher === undefined,
+  });
   const resolveAddresses =
     options.resolveAddresses ??
     (async (hostname: string) => {
@@ -1102,7 +1362,12 @@ function stageContext(options: IntelligenceOptions): StageContext {
     });
   return {
     client,
-    fetcher: options.publicFetcher ?? fetch,
+    fetcher: budgetedFetcher(
+      options.publicFetcher ?? fetch,
+      "public HTTPS",
+    ),
+    remainingSubrequests: () =>
+      Math.max(0, MAX_STAGE_SUBREQUESTS - subrequestCount),
     resolveAddresses,
     warnings: new Set<string>(),
   };
@@ -1450,7 +1715,14 @@ function analyzeJsBody(
   scriptUrl: string,
   body: string,
 ): DetectedTechnology[] {
-  const technologies: DetectedTechnology[] = [];
+  const technologies: DetectedTechnology[] = detectProviderTechnologies([
+    {
+      query: `GET ${scriptUrl}`,
+      recordType: "FILE",
+      signal: "js-bundle",
+      value: body,
+    },
+  ]);
   const patterns = [
     { id: "next-js-bundle", name: "Next.js bundle", category: "Web framework" as const, pattern: /__NEXT_DATA__|_next\/static/i },
     { id: "nuxt-js-bundle", name: "Nuxt bundle", category: "Web framework" as const, pattern: /__NUXT__|_nuxt\//i },
@@ -1511,6 +1783,61 @@ function analyzeJsBody(
     );
   }
   return technologies;
+}
+
+function recordIsCatalogued(
+  type: DnsQueryResult["type"],
+  query: string,
+  rawValue: string,
+): boolean {
+  const normalized =
+    type === "MX"
+      ? rawValue.trim().split(/\s+/).at(-1) ?? rawValue
+      : rawValue;
+  const configuration =
+    type === "CNAME"
+      ? {
+          recordType: "CNAME" as const,
+          rules: CNAME_RULES,
+          signal: "cname" as const,
+          valueKind: "hostname" as const,
+        }
+      : type === "MX"
+        ? {
+            recordType: "MX" as const,
+            rules: MX_RULES,
+            signal: "mx" as const,
+            valueKind: "hostname" as const,
+          }
+        : type === "NS"
+          ? {
+              recordType: "NS" as const,
+              rules: NS_RULES,
+              signal: "ns" as const,
+              valueKind: "hostname" as const,
+            }
+          : type === "TXT"
+            ? {
+                recordType: "TXT" as const,
+                rules: TXT_RULES,
+                signal: "txt" as const,
+                valueKind: "prefix" as const,
+              }
+            : null;
+  if (!configuration) return false;
+  return (
+    detectionsFromRules(
+      [{ query, value: normalized }],
+      configuration.rules,
+      {
+        confidence: "strong",
+        meaning: "Catalog reconciliation check.",
+        recordType: configuration.recordType,
+        signal: configuration.signal,
+        valueKind: configuration.valueKind,
+      },
+    ).length > 0
+  );
 }
 
 function pathFinding(domain: string, record: PathProbeRecord): DetectedTechnology {
@@ -1590,8 +1917,10 @@ function emptyWebProfile(): PublicWebProfile {
     metadata: {},
     paths: [],
     robotsPaths: [],
+    scannedPages: [],
     scriptSources: [],
     sitemapUrls: [],
+    jsAnalysis: null,
   };
 }
 
@@ -1612,8 +1941,10 @@ export function combinedWeb(
     Object.assign(merged.metadata, web.metadata);
     merged.paths.push(...web.paths);
     merged.robotsPaths.push(...web.robotsPaths);
+    merged.scannedPages?.push(...(web.scannedPages ?? []));
     merged.scriptSources.push(...web.scriptSources);
     merged.sitemapUrls.push(...web.sitemapUrls);
+    if (web.jsAnalysis) merged.jsAnalysis = web.jsAnalysis;
   }
   merged.analyticsIds = unique(merged.analyticsIds);
   merged.apiEndpoints = unique(merged.apiEndpoints);
@@ -1621,6 +1952,7 @@ export function combinedWeb(
   merged.hreflangs = unique(merged.hreflangs);
   merged.paths = dedupeBy(merged.paths, (item) => item.path);
   merged.robotsPaths = unique(merged.robotsPaths);
+  merged.scannedPages = unique(merged.scannedPages ?? []);
   merged.scriptSources = unique(merged.scriptSources);
   merged.sitemapUrls = unique(merged.sitemapUrls);
   return merged;
@@ -1664,6 +1996,136 @@ function isSensitivePath(path: string): boolean {
   );
 }
 
+export function selectRepresentativePageUrls(
+  candidates: string[],
+  domain: string,
+  homepageUrl: string,
+  limit = MAX_REPRESENTATIVE_PAGES,
+): string[] {
+  const homepage = new URL(homepageUrl);
+  const normalizedHomepage = normalizePageUrl(homepage);
+  const ranked = new Map<
+    string,
+    { category: string; score: number; url: string }
+  >();
+
+  for (const value of candidates) {
+    let url: URL;
+    try {
+      url = new URL(value, homepage);
+    } catch {
+      continue;
+    }
+    if (!isAllowedPageHost(url.toString(), domain, homepageUrl)) continue;
+    if (
+      url.protocol !== "https:" ||
+      (url.port && url.port !== "443") ||
+      url.username ||
+      url.password
+    ) {
+      continue;
+    }
+    url.hash = "";
+    url.search = "";
+    const normalized = normalizePageUrl(url);
+    if (
+      normalized === normalizedHomepage ||
+      url.pathname === "/" ||
+      /(?:\.(?:avif|css|gif|ico|jpe?g|js|json|map|pdf|png|svg|webp|xml|zip)|\/(?:admin|cart|checkout|logout)(?:\/|$))/i.test(
+        url.pathname,
+      )
+    ) {
+      continue;
+    }
+
+    const classification = classifyRepresentativePath(url.pathname);
+    const existing = ranked.get(normalized);
+    if (!existing || classification.score > existing.score) {
+      ranked.set(normalized, {
+        ...classification,
+        url: normalized,
+      });
+    }
+  }
+
+  const sorted = [...ranked.values()].sort(
+    (left, right) =>
+      right.score - left.score ||
+      new URL(left.url).pathname.length -
+        new URL(right.url).pathname.length ||
+      left.url.localeCompare(right.url),
+  );
+  const selected: typeof sorted = [];
+  const selectedCategories = new Set<string>();
+  for (const candidate of sorted) {
+    if (selectedCategories.has(candidate.category)) continue;
+    selected.push(candidate);
+    selectedCategories.add(candidate.category);
+    if (selected.length >= limit) return selected.map((item) => item.url);
+  }
+  for (const candidate of sorted) {
+    if (selected.some((item) => item.url === candidate.url)) continue;
+    selected.push(candidate);
+    if (selected.length >= limit) break;
+  }
+  return selected.map((item) => item.url);
+}
+
+function classifyRepresentativePath(pathname: string): {
+  category: string;
+  score: number;
+} {
+  const path = pathname.toLowerCase();
+  const rules = [
+    { category: "commercial", pattern: /\/(?:pricing|plans)(?:\/|$)/, score: 100 },
+    { category: "auth", pattern: /\/(?:login|sign-in|signin)(?:\/|$)/, score: 96 },
+    { category: "auth", pattern: /\/(?:signup|sign-up|register)(?:\/|$)/, score: 94 },
+    { category: "product", pattern: /\/(?:product|platform|features?)(?:\/|$)/, score: 90 },
+    { category: "solutions", pattern: /\/(?:solutions?|use-cases?)(?:\/|$)/, score: 86 },
+    { category: "docs", pattern: /\/(?:docs?|developers?|api)(?:\/|$)/, score: 82 },
+    { category: "content", pattern: /\/(?:blog|resources?|guides?)(?:\/|$)/, score: 70 },
+    { category: "company", pattern: /\/(?:contact|about|company)(?:\/|$)/, score: 60 },
+  ];
+  return (
+    rules.find((rule) => rule.pattern.test(path)) ?? {
+      category: "other",
+      score: 20,
+    }
+  );
+}
+
+function isAllowedPageHost(
+  value: string,
+  domain: string,
+  homepageUrl: string,
+): boolean {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    const homepageHostname = new URL(homepageUrl).hostname.toLowerCase();
+    return hostname === domain || hostname === homepageHostname;
+  } catch {
+    return false;
+  }
+}
+
+function normalizePageUrl(url: URL): string {
+  const normalized = new URL(url);
+  normalized.hash = "";
+  normalized.search = "";
+  if (normalized.pathname !== "/") {
+    normalized.pathname = normalized.pathname.replace(/\/+$/, "");
+  }
+  return normalized.toString();
+}
+
+function looksLikeHtmlDocument(body: string, headers: Headers): boolean {
+  const contentType = headers.get("content-type");
+  return Boolean(
+    contentType?.match(/text\/html|application\/xhtml\+xml/i) ||
+      /<!doctype\s+html|<html\b|<head\b|<body\b/i.test(body.slice(0, 4_096)),
+  );
+}
+
 function extractAttributeUrls(
   html: string,
   tag: string,
@@ -1701,6 +2163,97 @@ function extractApiEndpoints(value: string): string[] {
     if (endpoints.size >= 250) break;
   }
   return [...endpoints];
+}
+
+function prioritizeScriptUrls(values: string[], domain: string): string[] {
+  return unique(
+    values.flatMap((value) => {
+      const normalized = normalizeScriptUrl(value);
+      return normalized ? [normalized] : [];
+    }),
+  ).sort(
+    (left, right) =>
+      scriptPriority(right, domain) - scriptPriority(left, domain) ||
+      left.localeCompare(right),
+  );
+}
+
+function scriptPriority(value: string, domain: string): number {
+  try {
+    const url = new URL(value);
+    const firstParty =
+      url.hostname === domain || url.hostname.endsWith(`.${domain}`);
+    let score = firstParty ? 200 : 50;
+    if (
+      /(?:^|[-/_.])(?:entry|main|app|index|runtime|vendor|chunk|bundle)(?:[-/_.]|$)/i.test(
+        url.pathname,
+      )
+    ) {
+      score += 40;
+    }
+    if (
+      /(?:analytics|consent|pixel|tag|tracking|telemetry|marketing|posthog)/i.test(
+        url.pathname,
+      )
+    ) {
+      score += 35;
+    }
+    if (/\.(?:m?js)(?:$|\?)/i.test(`${url.pathname}${url.search}`)) {
+      score += 10;
+    }
+    return score;
+  } catch {
+    return 0;
+  }
+}
+
+export function extractJavaScriptImports(
+  body: string,
+  baseUrl: string,
+): string[] {
+  const specifiers = new Set<string>();
+  const patterns = [
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /\b(?:import|export)\s*(?!\()(?:[^;"']{0,500}?\bfrom\s*)?["']([^"']+)["']/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of body.matchAll(pattern)) {
+      const specifier = match[1]?.trim();
+      if (
+        !specifier ||
+        !(
+          specifier.startsWith(".") ||
+          specifier.startsWith("/") ||
+          specifier.startsWith("https://") ||
+          specifier.startsWith("//")
+        )
+      ) {
+        continue;
+      }
+      const normalized = normalizeScriptUrl(specifier, baseUrl);
+      if (normalized) specifiers.add(normalized);
+      if (specifiers.size >= 100) return [...specifiers].sort();
+    }
+  }
+  return [...specifiers].sort();
+}
+
+function normalizeScriptUrl(value: string, baseUrl?: string): string | null {
+  try {
+    const url = baseUrl ? new URL(value, baseUrl) : new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      (url.port && url.port !== "443") ||
+      url.username ||
+      url.password
+    ) {
+      return null;
+    }
+    url.hash = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
 }
 
 function extractAnalyticsIds(value: string): string[] {

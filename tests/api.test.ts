@@ -81,6 +81,10 @@ test("publishes a versioned OpenAPI contract for every public endpoint", () => {
     spec.paths["/api/v1/email-lookups/{scanId}/stages/{stage}"],
   );
   assert.ok(spec.paths["/api/v1/history"]);
+  const domainInput =
+    spec.paths["/api/v1/scans"].post.requestBody.content["application/json"]
+      .schema.properties.domain;
+  assert.match(domainInput.description, /Email addresses are rejected/);
   const stageParameter =
     spec.paths["/api/v1/scans/{scanId}/stages/{stage}"].post.parameters.find(
       (parameter) => "name" in parameter && parameter.name === "stage",

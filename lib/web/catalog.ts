@@ -1,4 +1,5 @@
 import { mergeTechnologies, technologyFromEvidence } from "@/lib/recon/catalog";
+import { detectProviderTechnologies } from "@/lib/recon/provider-registry";
 import type {
   Confidence,
   DetectedTechnology,
@@ -8,7 +9,12 @@ import type {
 
 export type WebsiteSignal = Extract<
   TechnologyEvidence["signal"],
-  "embedded-resource" | "header" | "inline-script" | "markup" | "script-src"
+  | "embedded-resource"
+  | "header"
+  | "inline-script"
+  | "markup"
+  | "metadata"
+  | "script-src"
 >;
 
 type MatchPattern = string | readonly string[];
@@ -18,6 +24,7 @@ type RulePatterns = {
   header?: MatchPattern[];
   inline?: MatchPattern[];
   markup?: MatchPattern[];
+  metadata?: MatchPattern[];
 };
 
 type WebsiteRule = {
@@ -551,7 +558,8 @@ export const WEBSITE_RULES: WebsiteRule[] = [
   }),
   w("wordpress", "WordPress", "CMS", {
     external: ["wp-includes/", "wp-content/"],
-    markup: ["wp-includes/", "wp-content/", ["generator", "wordpress"]],
+    markup: ["wp-includes/", "wp-content/"],
+    metadata: ["generator: wordpress"],
   }),
   w("prestashop", "PrestaShop", "Ecommerce", {
     external: ["prestashop"],
@@ -611,7 +619,8 @@ export const WEBSITE_RULES: WebsiteRule[] = [
   }),
   w("ghost", "Ghost", "CMS", {
     external: ["ghost.io", "ghost.org"],
-    markup: [["generator", "ghost"], "ghost-content-api"],
+    markup: ["ghost-content-api"],
+    metadata: ["generator: ghost"],
   }),
   w("tumblr", "Tumblr", "Blog", {
     external: ["assets.tumblr.com", "tumblr.com"],
@@ -733,7 +742,28 @@ export function detectWebsiteTechnologies(
     }
   }
 
-  return mergeTechnologies(detections).map((technology) => ({
+  const providerDetections = detectProviderTechnologies(
+    candidates
+      .filter(
+        (
+          candidate,
+        ): candidate is WebsiteCandidate & {
+          signal:
+            | "embedded-resource"
+            | "inline-script"
+            | "metadata"
+            | "script-src";
+        } => candidate.signal !== "header" && candidate.signal !== "markup",
+      )
+      .map((candidate) => ({
+        query: candidate.query,
+        recordType: "HTML" as const,
+        signal: candidate.signal,
+        value: candidate.value,
+      })),
+  );
+
+  return mergeTechnologies(detections, providerDetections).map((technology) => ({
     ...technology,
     evidence: boundedEvidence(technology.evidence),
   }));
@@ -764,6 +794,7 @@ function patternsForSignal(
   }
   if (signal === "inline-script") return patterns.inline ?? [];
   if (signal === "markup") return patterns.markup ?? [];
+  if (signal === "metadata") return patterns.metadata ?? [];
   return patterns.header ?? [];
 }
 
@@ -840,6 +871,7 @@ function confidenceFor(signal: WebsiteSignal): Confidence {
   if (signal === "script-src" || signal === "embedded-resource") {
     return "confirmed";
   }
+  if (signal === "metadata") return "confirmed";
   if (signal === "markup" || signal === "header") return "strong";
   return "strong";
 }
@@ -854,6 +886,8 @@ function meaningFor(signal: WebsiteSignal): string {
       "An inline script contains this service's initialization or tracking signature.",
     markup:
       "The initial HTML contains a product-specific element, attribute, or generator signature.",
+    metadata:
+      "A structured metadata field explicitly names this website technology.",
     "script-src":
       "An external script source points directly to this service or its published loader.",
   };

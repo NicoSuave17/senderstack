@@ -21,15 +21,141 @@ import {
 } from "../lib/email-recon/synthesis";
 import {
   EMAIL_RECON_STAGE_IDS,
+  type EmailReconApiResponse,
+  type EmailReconResult,
   type AccountExistenceFinding,
   type BreachRecord,
   type GoogleAccountProfile,
   type PasteRecord,
 } from "../lib/email-recon/types";
+import { buildGoogleProfileStageResult } from "../lib/email-recon/google-profile";
+import { orchestrateEmailRecon } from "../lib/email-recon/orchestrator";
 import {
   createEmailReconJsonExport,
   emailReconToCsv,
 } from "../lib/email-recon/export";
+
+const EMPTY_EMAIL_RESULT: EmailReconResult = {
+  accountExistence: [],
+  breaches: [],
+  checkedAt: "2026-07-27T20:25:41.354Z",
+  checkedEmail: "senderstack-test@example.com",
+  coverage: {
+    breachSourcesQueried: 1,
+    completedStages: [...EMAIL_RECON_STAGE_IDS],
+    googleProfileRetrieved: false,
+    gravatarRetrieved: false,
+    pasteSourcesQueried: 0,
+    servicesProbed: 0,
+    stageCoverage: [],
+  },
+  emailDomain: "example.com",
+  exposure: {
+    breachSeverityScore: 0,
+    exposureLevel: "low",
+    googleExposureScore: 0,
+    keyFindings: [],
+    overallExposureScore: 0,
+    recommendedActions: [],
+    totalAccountsFound: 0,
+    totalBreaches: 0,
+  },
+  googleProfile: null,
+  gravatar: null,
+  gravatarMd5: "55502f40dc8b7c769880b10874abc9d0",
+  pastes: [],
+  providerType: "other",
+  schemaVersion: 1,
+  warnings: [],
+};
+
+function emailApiResponse(
+  overrides: Partial<EmailReconApiResponse>,
+): EmailReconApiResponse {
+  return {
+    complete: false,
+    completedStages: [],
+    email: EMPTY_EMAIL_RESULT.checkedEmail,
+    nextStage: null,
+    progress: 0,
+    readyStages: [],
+    result: null,
+    scanId: "email-scan-1",
+    stage: null,
+    status: "running",
+    ...overrides,
+  };
+}
+
+test("email orchestration uses the completed stage response without a redundant status read", async () => {
+  let statusReads = 0;
+  const stages: string[] = [];
+
+  const completed = await orchestrateEmailRecon({
+    email: EMPTY_EMAIL_RESULT.checkedEmail,
+    fetchStatus: async () => {
+      statusReads += 1;
+      throw new Error("A completed lookup should not need another status read.");
+    },
+    pause: async () => undefined,
+    runStage: async (_email, _scanId, stage) => {
+      stages.push(stage);
+      if (stage === "email-foundation") {
+        return emailApiResponse({
+          completedStages: ["email-foundation"],
+          progress: 14,
+          readyStages: ["email-synthesis"],
+          stage,
+        });
+      }
+      return emailApiResponse({
+        complete: true,
+        completedStages: [...EMAIL_RECON_STAGE_IDS],
+        progress: 100,
+        result: EMPTY_EMAIL_RESULT,
+        stage,
+        status: "complete",
+      });
+    },
+  });
+
+  assert.deepEqual(stages, ["email-foundation", "email-synthesis"]);
+  assert.equal(statusReads, 0);
+  assert.equal(completed.result, EMPTY_EMAIL_RESULT);
+});
+
+test("email orchestration recovers a completed saved result after a lost stage response", async () => {
+  let statusReads = 0;
+
+  const completed = await orchestrateEmailRecon({
+    email: EMPTY_EMAIL_RESULT.checkedEmail,
+    fetchStatus: async () => {
+      statusReads += 1;
+      return emailApiResponse({
+        complete: true,
+        completedStages: [...EMAIL_RECON_STAGE_IDS],
+        progress: 100,
+        result: EMPTY_EMAIL_RESULT,
+        status: "complete",
+      });
+    },
+    pause: async () => undefined,
+    runStage: async (_email, _scanId, stage) => {
+      if (stage === "email-foundation") {
+        return emailApiResponse({
+          completedStages: ["email-foundation"],
+          progress: 14,
+          readyStages: ["email-synthesis"],
+          stage,
+        });
+      }
+      throw new Error("Connection ended after the server committed the result.");
+    },
+  });
+
+  assert.equal(statusReads, 1);
+  assert.equal(completed.result, EMPTY_EMAIL_RESULT);
+});
 
 // --- Validation tests ---
 
@@ -324,6 +450,41 @@ test("EMAIL_RECON_STAGE_IDS are unique", () => {
   const ids = [...EMAIL_RECON_STAGE_IDS];
   const unique = new Set(ids);
   assert.equal(ids.length, unique.size, "Stage IDs must be unique");
+});
+
+test("buildGoogleProfileStageResult preserves a normalized GHunt profile payload", () => {
+  const stageResult = buildGoogleProfileStageResult("nico@example.com", {
+    checkedAt: "2026-07-27T10:00:00.000Z",
+    profile: {
+      accountType: "workspace",
+      calendarExposureLevel: "full-events",
+      calendarPublic: true,
+      checkedAt: "2026-07-27T10:00:00.000Z",
+      displayName: "Nico Example",
+      email: "ignored@example.com",
+      gaiaId: "123456789012345678901",
+      lastProfileEdit: "2026/07/27 05:22:00 (UTC)",
+      mapsReviewsCount: 12,
+      mapsReviewsPublic: true,
+      otherUsernames: ["nico", "nico"],
+      profilePhotoUrl: "https://example.com/profile.jpg",
+      servicesActivated: ["Drive", "Calendar", "Drive"],
+      workspaceDomain: "example.com",
+      youtubeChannelUrl: null,
+    },
+    source: "ghunt-local",
+    status: "found",
+    warnings: ["Bridge used"],
+  });
+
+  assert.equal(stageResult.stage, "email-google-profile");
+  assert.equal(stageResult.googleProfile?.email, "nico@example.com");
+  assert.equal(stageResult.googleProfile?.accountType, "workspace");
+  assert.equal(stageResult.googleProfile?.servicesActivated.join(","), "Drive,Calendar");
+  assert.equal(stageResult.googleProfile?.otherUsernames.join(","), "nico");
+  assert.equal(stageResult.coverage?.status, "complete");
+  assert.equal(stageResult.coverage?.recordsFound, 1);
+  assert.equal(stageResult.warnings.join(","), "Bridge used");
 });
 
 test("email exports preserve exposure, evidence, coverage, and dates", () => {

@@ -1291,6 +1291,7 @@ function sendJson(
   response.setHeader("access-control-allow-origin", "*");
   response.setHeader("access-control-allow-headers", "authorization, content-type");
   response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+  response.setHeader("access-control-allow-private-network", "true");
   response.end(body);
 }
 
@@ -1299,6 +1300,7 @@ function sendCorsPreflight(response: ServerResponse): void {
   response.setHeader("access-control-allow-origin", "*");
   response.setHeader("access-control-allow-headers", "authorization, content-type");
   response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+  response.setHeader("access-control-allow-private-network", "true");
   response.setHeader("cache-control", "no-store");
   response.end();
 }

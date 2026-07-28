@@ -10,7 +10,9 @@ import {
   validateProfileName,
 } from "../integrations/ghunt/cli";
 import {
+  buildLocalGhuntRelayUrl,
   buildGhuntBridgeCommands,
+  createLocalGhuntRequestInit,
   normalizeGhuntBridgeUrl,
 } from "../lib/ghunt/browser";
 
@@ -143,4 +145,33 @@ test("buildGhuntBridgeCommands renders the local setup commands", () => {
   assert.match(commands.bridge, /ghunt:bridge/);
   assert.match(commands.bridge, /bridge-token/);
   assert.match(commands.bridge, /research/);
+});
+
+test("local GHunt requests declare their local address space", () => {
+  const controller = new AbortController();
+  const init = createLocalGhuntRequestInit({
+    method: "POST",
+    signal: controller.signal,
+  });
+
+  assert.equal(init.method, "POST");
+  assert.equal(init.signal, controller.signal);
+  assert.equal(init.targetAddressSpace, "local");
+});
+
+test("local SenderStack pages use a same-origin GHunt relay", () => {
+  assert.equal(
+    buildLocalGhuntRelayUrl(
+      "http://localhost:3000/account",
+      "http://127.0.0.1:8787",
+    ),
+    "http://localhost:3000/api/ghunt-bridge?bridgeUrl=http%3A%2F%2F127.0.0.1%3A8787",
+  );
+  assert.equal(
+    buildLocalGhuntRelayUrl(
+      "https://senderstack.example/account",
+      "http://127.0.0.1:8787",
+    ),
+    null,
+  );
 });

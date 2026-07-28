@@ -55,6 +55,12 @@ The bridge exposes:
 - `GET /health`
 - `POST /google-profile`
 
+When SenderStack itself runs on `localhost`, the browser uses SenderStack&apos;s
+same-origin `/api/ghunt-bridge` relay to reach the loopback bridge. This avoids
+Chromium local-network restrictions without exposing the relay on a deployed
+SenderStack host. A published SenderStack site connects to the local bridge
+directly and the browser may ask the user to allow local-network access.
+
 `POST /google-profile` accepts `{ "email": "person@example.com" }` and returns
 a normalized `GoogleAccountProfile` payload. SenderStack&apos;s browser UI reads
 that response from the local bridge, then sends the normalized profile data
@@ -80,3 +86,8 @@ Use `--json -` if you want JSON written to stdout instead of a file.
 - The bridge only talks to the user&apos;s browser and SenderStack account page.
 - GHunt is AGPL-licensed upstream; keep the license and attribution intact if
   you redistribute the bridge or wrapper.
+
+If the account page reports that the browser blocked the bridge, confirm that
+the bridge is still running and that the page is using the same token as the
+bridge command. On a published SenderStack site, allow local-network access
+when the browser prompts for it.

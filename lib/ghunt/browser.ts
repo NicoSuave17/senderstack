@@ -29,6 +29,10 @@ const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8787";
 const DEFAULT_PROFILE_NAME = "default";
 const LOCAL_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
+type LocalNetworkRequestInit = RequestInit & {
+  targetAddressSpace: "local";
+};
+
 export function defaultGhuntBridgeSettings(): GhuntBridgeSettings {
   return {
     bridgeUrl: DEFAULT_BRIDGE_URL,
@@ -130,10 +134,19 @@ export async function fetchGhuntBridgeHealth(
   settings: GhuntBridgeSettings,
   signal?: AbortSignal,
 ): Promise<GhuntBridgeHealth> {
-  const response = await fetch(new URL("/health", settings.bridgeUrl), {
-    headers: { "cache-control": "no-store" },
-    signal,
-  });
+  const relayUrl = localGhuntRelayUrl(settings.bridgeUrl);
+  const response = relayUrl
+    ? await fetch(relayUrl, {
+      headers: { "cache-control": "no-store" },
+      signal,
+      })
+    : await fetchLocalGhuntBridge(
+        new URL("/health", settings.bridgeUrl),
+        {
+          headers: { "cache-control": "no-store" },
+          signal,
+        },
+      );
   const payload = (await response.json().catch(() => ({}))) as
     | GhuntBridgeHealth
     | { error?: string };
@@ -150,15 +163,30 @@ export async function fetchGhuntBridgeLookup(
   email: string,
   signal?: AbortSignal,
 ): Promise<GhuntBridgeLookupResponse> {
-  const response = await fetch(new URL("/google-profile", settings.bridgeUrl), {
-    body: JSON.stringify({ email }),
-    headers: {
-      authorization: `Bearer ${settings.token}`,
-      "content-type": "application/json",
-    },
-    method: "POST",
-    signal,
-  });
+  const relayUrl = localGhuntRelayUrl(settings.bridgeUrl);
+  const response = relayUrl
+    ? await fetch(relayUrl, {
+        body: JSON.stringify({
+          bridgeUrl: settings.bridgeUrl,
+          email,
+          token: settings.token,
+        }),
+        headers: { "content-type": "application/json" },
+        method: "POST",
+        signal,
+      })
+    : await fetchLocalGhuntBridge(
+        new URL("/google-profile", settings.bridgeUrl),
+        {
+      body: JSON.stringify({ email }),
+      headers: {
+        authorization: `Bearer ${settings.token}`,
+        "content-type": "application/json",
+      },
+      method: "POST",
+      signal,
+        },
+      );
 
   const payload = (await response.json().catch(() => ({}))) as
     | GhuntBridgeLookupResponse
@@ -170,6 +198,49 @@ export async function fetchGhuntBridgeLookup(
   }
 
   return payload as GhuntBridgeLookupResponse;
+}
+
+export function createLocalGhuntRequestInit(
+  init: RequestInit = {},
+): LocalNetworkRequestInit {
+  return {
+    ...init,
+    targetAddressSpace: "local",
+  };
+}
+
+export function buildLocalGhuntRelayUrl(
+  senderStackUrl: string,
+  bridgeUrl: string,
+): string | null {
+  const senderStack = new URL(senderStackUrl);
+  if (!LOCAL_HOSTS.has(normalizeBridgeHostname(senderStack.hostname))) {
+    return null;
+  }
+  const relay = new URL("/api/ghunt-bridge", senderStack.origin);
+  relay.searchParams.set("bridgeUrl", normalizeGhuntBridgeUrl(bridgeUrl));
+  return relay.toString();
+}
+
+async function fetchLocalGhuntBridge(
+  input: URL,
+  init: RequestInit,
+): Promise<Response> {
+  try {
+    return await fetch(input, createLocalGhuntRequestInit(init));
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(
+        "Your browser blocked access to the local GHunt bridge. Allow local network access for SenderStack, then test the bridge again.",
+      );
+    }
+    throw error;
+  }
+}
+
+function localGhuntRelayUrl(bridgeUrl: string): string | null {
+  if (typeof window === "undefined") return null;
+  return buildLocalGhuntRelayUrl(window.location.href, bridgeUrl);
 }
 
 function sanitizeGhuntBridgeSettings(

@@ -16,6 +16,12 @@ Every source or scan stage must resolve to one of these states:
 | `unavailable` | The source was attempted but failed, rejected, or timed out | “Source unavailable”; never “not found” |
 | `not-configured` | An optional integration was intentionally not run | “Not checked”; never “not found” |
 
+For website collection, a direct CAPTCHA/browser challenge is `unavailable`
+until a rendered fallback succeeds. `recovered` means exactly one rendered page
+was inspected; it is not complete-site coverage. A missing Spider secret,
+authentication principal, or quota is shown as not inspected, and zero
+website-signal counts cannot be presented as confirmed absence.
+
 Source and collection warnings are separate from configuration, posture, and
 safety findings. A source outage must not lower a domain security grade or
 create a false absence/removal.
@@ -71,7 +77,10 @@ The report must expose:
 
 ## Privacy
 
-Domain scans use public DNS and bounded public HTTPS requests. Email lookup uses
+Domain scans use public DNS and bounded public HTTPS requests. A blocked-page
+Spider fallback receives a public URL and returns one rendered response;
+SenderStack stores normalized evidence only and discards raw traffic, cookies,
+credentials, header values, and literal payload values. Email lookup uses
 only the user-authenticated local GHunt bridge. The Google session and derived
 credentials remain on the user&apos;s device; SenderStack stores only normalized
 public Google evidence and check dates. A bridge failure is reported as a

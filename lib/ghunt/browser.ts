@@ -291,12 +291,15 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function readBridgeError(value: { error?: string; message?: string }): string | null {
-  if (typeof value.error === "string" && value.error.trim()) {
-    return value.error;
+function readBridgeError(value: unknown): string | null {
+  if (typeof value !== "object" || value === null) return null;
+  const error = Reflect.get(value, "error");
+  if (typeof error === "string" && error.trim()) {
+    return error;
   }
-  if (typeof value.message === "string" && value.message.trim()) {
-    return value.message;
+  const message = Reflect.get(value, "message");
+  if (typeof message === "string" && message.trim()) {
+    return message;
   }
   return null;
 }

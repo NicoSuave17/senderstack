@@ -350,6 +350,7 @@ export type ApiDiscoverySourceType =
   | "html-source"
   | "inline-script"
   | "javascript"
+  | "network"
   | "openapi"
   | "source-map";
 
@@ -401,6 +402,49 @@ export type ApiSchemaAnalysisSummary = {
   truncated: boolean;
 };
 
+export type WebNetworkRequestEvidence = {
+  contentType: string | null;
+  firstParty: boolean;
+  firstSeenAt: string;
+  headerNames: string[];
+  host: string;
+  lastSeenAt: string;
+  method: string;
+  path: string;
+  queryParameters: string[];
+  requestBodyFields: string[];
+  resourceType: string | null;
+  sensitiveValuesRedacted: true;
+  statusCode: number | null;
+  urlTemplate: string;
+};
+
+export type SpiderRetrievalSummary = {
+  attempted: boolean;
+  cacheMaxAgeHours: 24;
+  checkedAt: string;
+  creditCap: 100;
+  creditsUsed: number | null;
+  error: string | null;
+  networkRequestCount: number;
+  outcome:
+    | "disabled"
+    | "failed"
+    | "not-needed"
+    | "quota-exceeded"
+    | "recovered"
+    | "unconfigured";
+  source: "spider-unblocker";
+};
+
+export type WebRetrievalCoverage = {
+  challengeProvider: string | null;
+  challengeReason: string | null;
+  coverage: "blocked" | "direct" | "spider-rendered" | "unavailable";
+  directStatusCode: number | null;
+  spider: SpiderRetrievalSummary;
+};
+
 export type PublicWebProfile = {
   analyticsIds: string[];
   apiEndpoints: string[];
@@ -412,12 +456,14 @@ export type PublicWebProfile = {
   headers: Record<string, string>;
   hreflangs: string[];
   metadata: Record<string, string>;
+  networkRequests?: WebNetworkRequestEvidence[];
   paths: PathProbeRecord[];
   robotsPaths: string[];
   scannedPages?: string[];
   scriptSources: string[];
   sitemapUrls: string[];
   jsAnalysis?: JavaScriptAnalysisSummary | null;
+  retrieval?: WebRetrievalCoverage | null;
 };
 
 export type PassiveDnsHistoryRecord = {
@@ -578,6 +624,8 @@ export type DomainChange = {
 export type WebsiteScanReport = {
   bytesRead: number;
   contentType: string | null;
+  challengeProvider?: string | null;
+  challengeReason?: string | null;
   embeddedResourceCount: number;
   error: string | null;
   finalUrl: string | null;
@@ -587,6 +635,7 @@ export type WebsiteScanReport = {
   requestedUrl: string;
   scannedAt: string;
   scriptSourceCount: number;
+  source?: "direct" | "spider-rendered";
   status: "blocked" | "limited" | "scanned" | "unavailable";
   statusCode: number | null;
 };
@@ -604,7 +653,7 @@ export type ReconResult = {
   maturityAssessment: MaturityAssessment;
   publicIntelligence: PublicIntelligence;
   records: ReconRecords;
-  schemaVersion: 2 | 3 | 4 | 5 | 6;
+  schemaVersion: 2 | 3 | 4 | 5 | 6 | 7;
   securityPosture: SecurityPosture;
   spf: SpfResolution;
   spfPosture: SpfPosture;
@@ -648,6 +697,7 @@ export const RECON_STAGE_IDS = [
   "services-3",
   "services-4",
   "website",
+  "spider-render",
   "ct",
   ...DNS_BRUTE_STAGE_IDS,
   "asn",

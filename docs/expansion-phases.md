@@ -93,18 +93,27 @@ expansion is implemented and verified locally.
 - Add evaluation reporting for precision, ambiguous matches, and uncatalogued
   learning signals.
 
-This phase remains zero-cost and Worker-compatible.
+The static portion of this phase remains zero-cost and Worker-compatible.
 
 ## Phase 3 — Deeper rendered-web collection
 
-Status: gated.
+Status (updated 2026-07-28): bounded fallback implemented.
 
-- Add JavaScript-rendered HTML and bounded network evidence only after a
-  specific Spider.cloud operating budget is approved.
-- Keep every rendered signal separate from static HTML evidence.
-- Degrade cleanly when the integration is disabled or unavailable.
+- The approved scope is an automatic fallback only after direct website access
+  is classified as blocked.
+- One `/v1/unblocker` page is rendered with a 24-hour cache and a hard
+  100-credit ($0.01) run/page ceiling.
+- Browser network output is normalized into URL templates, methods, statuses,
+  content types, header names, query names, and top-level body field names.
+  Raw traffic and values are discarded.
+- Rendered/static provenance, checked date, cost ceiling, provider-reported
+  credits, and failure/quota states appear in the report and exports.
+- Production requires authentication plus a D1-backed daily user quota
+  (default ten reservations).
+- The integration degrades to “not inspected” without blocking other stages.
 
-No Spider.cloud calls or required credentials are included in Phase 1.
+Full crawling, search, screenshots, click automation, and CDP session capture
+remain gated and are not part of this implementation.
 
 ## Phase 4 — Self-hosted network and data services
 

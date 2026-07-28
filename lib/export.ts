@@ -264,7 +264,10 @@ function addReconRows(
       name: recon.website.pageTitle ?? "Website response",
       value: recon.website.finalUrl ?? recon.website.requestedUrl,
       status: recon.website.status,
-      source: "public HTTPS",
+      source:
+        recon.website.source === "spider-rendered"
+          ? "Spider rendered public HTTPS"
+          : "direct public HTTPS",
       meaning: "The initial public webpage response inspected by SenderStack.",
       first_seen: recon.website.scannedAt,
       last_seen: recon.website.scannedAt,
@@ -349,6 +352,40 @@ function addReconRows(
   }
 
   const web = recon.publicIntelligence.web;
+  if (web.retrieval) {
+    add({
+      section: "website_history",
+      category: "website retrieval coverage",
+      name:
+        web.retrieval.coverage === "spider-rendered"
+          ? "Rendered fallback recovered"
+          : "Website retrieval coverage",
+      value: web.retrieval.coverage,
+      status: web.retrieval.spider.outcome,
+      source: web.retrieval.spider.source,
+      meaning:
+        "Explains whether website evidence came from direct HTTPS, one cost-capped Spider-rendered page, or remained unavailable.",
+      first_seen: web.retrieval.spider.checkedAt,
+      last_seen: web.retrieval.spider.checkedAt,
+      metadata: json(web.retrieval),
+    });
+  }
+  for (const request of web.networkRequests ?? []) {
+    add({
+      section: "website_history",
+      category: "rendered network request",
+      name: `${request.method} ${request.host}`,
+      value: request.urlTemplate,
+      status:
+        request.statusCode === null ? "" : `HTTP ${request.statusCode}`,
+      source: "Spider rendered browser network",
+      meaning:
+        "A normalized request observed while the public page rendered. Query and payload values, cookies, authorization data, and response bodies were discarded.",
+      first_seen: request.firstSeenAt,
+      last_seen: request.lastSeenAt,
+      metadata: json(request),
+    });
+  }
   for (const path of web.paths) {
     add({
       section: "security",
@@ -677,7 +714,8 @@ function currentRecon(value: unknown): ReconResult | null {
     "schemaVersion" in value &&
     (value.schemaVersion === 4 ||
       value.schemaVersion === 5 ||
-      value.schemaVersion === 6)
+      value.schemaVersion === 6 ||
+      value.schemaVersion === 7)
   ) {
     return value as ReconResult;
   }

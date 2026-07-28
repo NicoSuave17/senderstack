@@ -722,7 +722,7 @@ For every new module:
 - **Read-only and non-destructive.** GET/HEAD only to target infrastructure. No auth attempts. No payload submission. No actual path traversal — only pattern observation for WAF detection.
 - **Cloudflare Workers compatible (edge modules).** No Node.js built-ins. Use `fetch`. Respect 50-subrequest limit.
 - **Backend service for heavy modules.** Port scanning, TLS inspection, AXFR, Spider.cloud CDP integration, NVD sync, and background crawling run on a self-hosted backend service. Choose a VPS provider that permits port scanning.
-- **Spider.cloud for web rendering (approved).** Use `/scrape` with chrome mode for rendered HTML. Use `browser.spider.cloud` via Playwright CDP for full network capture (cookies, JS globals, XHR). Do NOT claim `/scrape` returns cookies/globals/network logs — it returns content only.
+- **Spider.cloud for web rendering (approved 2026-07-28, bounded scope).** The implemented Worker-safe fallback uses one `/v1/unblocker` request only after direct retrieval is classified as blocked, with Chrome rendering, a 24-hour cache, no retry, and a 100-credit run/page ceiling. Current Spider API documentation exposes `event_tracker` request/response output for browser rendering; SenderStack accepts that output defensively and stores only normalized URL/method/status/field-name evidence. Raw traffic, cookies, token/header values, and literal payload values are discarded. Full crawling, search, screenshots, automation, and CDP sessions remain out of scope.
 - **No type suppression.** No `as any`, `@ts-ignore`, `@ts-expect-error`.
 - **Idempotent.** Re-running a stage must not duplicate data.
 - **Evidence-backed.** Every claim includes the exact query/URL that produced it.

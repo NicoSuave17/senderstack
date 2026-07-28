@@ -32,9 +32,12 @@ import {
   type ReconStageId,
   type ReconStageResult,
   type Severity,
+  type SpiderRetrievalSummary,
   type TechnologyEvidence,
   type UnknownFingerprint,
   type VulnerabilityRecord,
+  type WebNetworkRequestEvidence,
+  type WebsiteScanReport,
   type WhoisRecord,
 } from "./types";
 import {
@@ -54,6 +57,12 @@ import {
   type PublicFetchResult,
 } from "@/lib/web/safe-fetch";
 import { analyzeWebsiteHtml } from "@/lib/web/scanner";
+import { detectWebChallenge } from "@/lib/web/challenge";
+import {
+  fetchRenderedPage,
+  SPIDER_CREDIT_CAP,
+  SpiderClientError,
+} from "@/lib/spider/client";
 
 const CT_RESOLUTION_LIMIT = 21;
 const MAX_API_SCHEMA_BYTES = 1_500_000;
@@ -153,6 +162,15 @@ type IntelligenceOptions = DnsClientOptions & {
   priorStageResults: Partial<Record<ReconStageId, ReconStageResult>>;
   publicFetcher?: typeof fetch;
   resolveAddresses?: (hostname: string) => Promise<string[]>;
+  spiderAllowed?: boolean;
+  spiderApiKey?: string | null;
+  spiderDailyLimit?: number;
+  spiderFetcher?: typeof fetch;
+  spiderPrincipalId?: string | null;
+  spiderQuotaConsumer?: (
+    principalId: string,
+    dailyLimit: number,
+  ) => Promise<boolean>;
 };
 
 export type IntelligenceStageOutcome = {
@@ -161,6 +179,7 @@ export type IntelligenceStageOutcome = {
   lookupCount: number;
   technologies: DetectedTechnology[];
   warnings: string[];
+  website?: WebsiteScanReport | null;
 };
 
 export async function runPublicIntelligenceStage(
@@ -174,6 +193,7 @@ export async function runPublicIntelligenceStage(
   }
   if (stage === "asn") return runAsnStage(domain, options);
   if (stage === "tls") return runTlsStage(domain, options);
+  if (stage === "spider-render") return runSpiderRenderStage(domain, options);
   if (stage === "web-deep") return runWebDeepStage(domain, options);
   if (stage === "paths-1" || stage === "paths-2") {
     return runPathsStage(domain, stage, options);
@@ -186,6 +206,228 @@ export async function runPublicIntelligenceStage(
   if (stage === "cve") return runCveStage(options);
   if (stage === "learning") return runLearningStage(domain, options);
   throw new Error(`No public intelligence runner exists for ${stage}.`);
+}
+
+async function runSpiderRenderStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const web = emptyWebProfile();
+  const direct = options.priorStageResults.website?.website ?? null;
+  const checkedAt = new Date().toISOString();
+  const baseSummary = (outcome: SpiderRetrievalSummary["outcome"], error: string | null) =>
+    ({
+      attempted: outcome === "failed" || outcome === "recovered",
+      cacheMaxAgeHours: 24,
+      checkedAt,
+      creditCap: SPIDER_CREDIT_CAP,
+      creditsUsed: null,
+      error,
+      networkRequestCount: 0,
+      outcome,
+      source: "spider-unblocker",
+    }) satisfies SpiderRetrievalSummary;
+  const directCoverage = direct?.status === "scanned" ? "direct" : "unavailable";
+
+  if (!direct || direct.status !== "blocked") {
+    web.retrieval = {
+      challengeProvider: direct?.challengeProvider ?? null,
+      challengeReason: direct?.challengeReason ?? null,
+      coverage: directCoverage,
+      directStatusCode: direct?.statusCode ?? null,
+      spider: baseSummary("not-needed", null),
+    };
+    return outcome(context, { web }, []);
+  }
+
+  if (!options.spiderAllowed || !options.spiderPrincipalId) {
+    web.retrieval = {
+      challengeProvider: direct.challengeProvider ?? null,
+      challengeReason: direct.challengeReason ?? null,
+      coverage: "blocked",
+      directStatusCode: direct.statusCode,
+      spider: baseSummary("disabled", "Spider fallback requires an authenticated user."),
+    };
+    context.warnings.add(
+      "Rendered website fallback was not run because this scan had no authenticated quota principal.",
+    );
+    return outcome(context, { web }, []);
+  }
+
+  const apiKey = options.spiderApiKey;
+  if (!apiKey) {
+    web.retrieval = {
+      challengeProvider: direct.challengeProvider ?? null,
+      challengeReason: direct.challengeReason ?? null,
+      coverage: "blocked",
+      directStatusCode: direct.statusCode,
+      spider: baseSummary(
+        "unconfigured",
+        "Spider is not configured in this environment.",
+      ),
+    };
+    context.warnings.add(
+      "Direct website coverage was blocked and the Spider fallback is not configured.",
+    );
+    return outcome(context, { web }, []);
+  }
+
+  const dailyLimit = options.spiderDailyLimit ?? 10;
+  const allowed = options.spiderQuotaConsumer
+    ? await options.spiderQuotaConsumer(options.spiderPrincipalId, dailyLimit)
+    : false;
+  if (!allowed) {
+    web.retrieval = {
+      challengeProvider: direct.challengeProvider ?? null,
+      challengeReason: direct.challengeReason ?? null,
+      coverage: "blocked",
+      directStatusCode: direct.statusCode,
+      spider: baseSummary(
+        "quota-exceeded",
+        `The authenticated user reached the ${dailyLimit}-request daily Spider fallback limit.`,
+      ),
+    };
+    context.warnings.add(
+      `Spider fallback was skipped because the daily authenticated-user limit of ${dailyLimit} was reached.`,
+    );
+    return outcome(context, { web }, []);
+  }
+
+  try {
+    const rendered = await fetchRenderedPage(`https://${domain}/`, {
+      apiKey,
+      fetcher: options.spiderFetcher ?? options.publicFetcher,
+    });
+    const renderedChallenge = detectWebChallenge({
+      body: rendered.html,
+      headers: rendered.headers,
+      statusCode: rendered.statusCode,
+    });
+    if (renderedChallenge.detected) {
+      throw new SpiderClientError(
+        `Spider still received ${renderedChallenge.reason ?? "a browser challenge"}`,
+      );
+    }
+    const analyzed = analyzeWebsiteHtml(
+      rendered.html,
+      rendered.finalUrl,
+      rendered.headers,
+    );
+    const observedAt = rendered.summary.checkedAt;
+    const networkApiSurface = apiSurfaceFromNetwork(
+      rendered.networkRequests,
+      observedAt,
+    );
+    web.scannedPages = [rendered.finalUrl];
+    web.headers = securityHeaders(rendered.headers);
+    web.scriptSources = unique([
+      ...extractAttributeUrls(
+        rendered.html,
+        "script",
+        "src",
+        rendered.finalUrl,
+        300,
+      ),
+      ...rendered.networkRequests
+        .filter((request) => request.resourceType?.toLowerCase() === "script")
+        .map((request) => request.urlTemplate),
+    ]).slice(0, 300);
+    web.apiSurface = mergeApiSurface(
+      discoverApiSurfaceFromHtml(rendered.html, {
+        domain,
+        observedAt,
+        pageUrl: rendered.finalUrl,
+      }),
+      networkApiSurface,
+    ).slice(0, 250);
+    web.apiEndpoints = apiEndpointUrls(web.apiSurface);
+    web.apiSchemaUrls = discoverApiSchemaUrls(
+      rendered.html,
+      rendered.finalUrl,
+      domain,
+    );
+    web.analyticsIds = extractAnalyticsIds(rendered.html);
+    web.hreflangs = extractHreflangs(rendered.html);
+    web.metadata = extractMetadata(rendered.html);
+    web.cookieNames = unique([
+      ...rendered.cookieNames,
+      ...extractCookieNames(rendered.headers),
+    ]);
+    web.networkRequests = rendered.networkRequests;
+    web.retrieval = {
+      challengeProvider: direct.challengeProvider ?? null,
+      challengeReason: direct.challengeReason ?? null,
+      coverage: "spider-rendered",
+      directStatusCode: direct.statusCode,
+      spider: rendered.summary,
+    };
+
+    const providerObservations: ProviderObservation[] = [
+      ...web.scriptSources.map((value) => ({
+        query: `Spider rendered ${rendered.finalUrl}`,
+        recordType: "HTML" as const,
+        signal: "script-src" as const,
+        value,
+      })),
+      ...rendered.networkRequests.map((request) => ({
+        query: `${request.method} ${request.urlTemplate}`,
+        recordType: "API" as const,
+        signal: "embedded-resource" as const,
+        value: request.urlTemplate,
+      })),
+      ...web.cookieNames.map((value) => ({
+        query: `Spider rendered ${rendered.finalUrl}`,
+        recordType: "HTTP" as const,
+        signal: "cookie" as const,
+        value,
+      })),
+    ];
+    const technologies = mergeTechnologies(
+      analyzed.technologies,
+      detectProviderTechnologies(providerObservations),
+      analyzeSecurityHeaders(domain, rendered.headers),
+      analyzeCookies(domain, rendered.headers),
+      analyzePassiveWaf(domain, rendered.headers),
+      analyzeMetadata(domain, rendered.html),
+    );
+    const bytesRead = new TextEncoder().encode(rendered.html).byteLength;
+    context.warnings.add(
+      `Direct website access was blocked; Spider recovered one rendered page with a hard cap of ${SPIDER_CREDIT_CAP} credits.`,
+    );
+    return {
+      ...outcome(context, { web }, technologies),
+      website: {
+        bytesRead,
+        challengeProvider: null,
+        challengeReason: null,
+        contentType: rendered.headers.get("content-type") ?? "text/html",
+        embeddedResourceCount: analyzed.report.embeddedResourceCount,
+        error: null,
+        finalUrl: rendered.finalUrl,
+        inlineScriptCount: analyzed.report.inlineScriptCount,
+        pageTitle: rendered.pageTitle ?? analyzed.report.pageTitle,
+        redirects: direct.redirects,
+        requestedUrl: direct.requestedUrl,
+        scannedAt: observedAt,
+        scriptSourceCount: analyzed.report.scriptSourceCount,
+        source: "spider-rendered",
+        status: "scanned",
+        statusCode: rendered.statusCode,
+      },
+    };
+  } catch (error) {
+    const message = errorMessage(error);
+    web.retrieval = {
+      challengeProvider: direct.challengeProvider ?? null,
+      challengeReason: direct.challengeReason ?? null,
+      coverage: "blocked",
+      directStatusCode: direct.statusCode,
+      spider: baseSummary("failed", message),
+    };
+    context.warnings.add(`Spider rendered fallback: ${message}`);
+    return outcome(context, { web }, []);
+  }
 }
 
 async function runCtStage(
@@ -524,17 +766,31 @@ async function runWebDeepStage(
 ): Promise<IntelligenceStageOutcome> {
   const context = stageContext(options);
   const web = emptyWebProfile();
+  const priorWeb = combinedWeb(options.priorStageResults);
   const technologies: DetectedTechnology[] = [];
   const observedAt = new Date().toISOString();
   let homepageUrl: string | null = null;
   let homepageLinks: string[] = [];
 
   try {
+    if (priorWeb.retrieval?.coverage === "spider-rendered") {
+      throw new DirectHomepageSupersededError();
+    }
     const homepage = await fetchResource(`https://${domain}/`, context, {
       headers: { accept: "text/html,application/xhtml+xml" },
       maxBytes: 1_500_000,
     });
     const html = decodeBody(homepage.body);
+    const challenge = detectWebChallenge({
+      body: html,
+      headers: homepage.headers,
+      statusCode: homepage.statusCode,
+    });
+    if (challenge.detected) {
+      throw new Error(
+        `${challenge.reason ?? "A browser challenge"}; challenge HTML was excluded from deep analysis.`,
+      );
+    }
     homepageUrl = homepage.finalUrl;
     homepageLinks = extractAttributeUrls(
       html,
@@ -597,7 +853,9 @@ async function runWebDeepStage(
     technologies.push(...analyzePassiveWaf(domain, homepage.headers));
     technologies.push(...analyzeMetadata(domain, html));
   } catch (error) {
-    context.warnings.add(`Web deep analysis: ${errorMessage(error)}`);
+    if (!(error instanceof DirectHomepageSupersededError)) {
+      context.warnings.add(`Web deep analysis: ${errorMessage(error)}`);
+    }
   }
 
   try {
@@ -605,8 +863,16 @@ async function runWebDeepStage(
       headers: { accept: "text/plain" },
       maxBytes: 250_000,
     });
-    if (robots.statusCode === 200) {
-      const text = decodeBody(robots.body);
+    const robotsBody = robots.statusCode === 200 ? decodeBody(robots.body) : "";
+    if (
+      robots.statusCode === 200 &&
+      !detectWebChallenge({
+        body: robotsBody,
+        headers: robots.headers,
+        statusCode: robots.statusCode,
+      }).detected
+    ) {
+      const text = robotsBody;
       web.robotsPaths = [
         ...text.matchAll(/^\s*(?:allow|disallow)\s*:\s*(\S+)/gim),
       ]
@@ -642,8 +908,16 @@ async function runWebDeepStage(
       headers: { accept: "application/xml,text/xml" },
       maxBytes: 1_000_000,
     });
-    if (sitemap.statusCode === 200) {
-      web.sitemapUrls = [...decodeBody(sitemap.body).matchAll(/<loc>\s*([^<]+)\s*<\/loc>/gi)]
+    const sitemapBody = sitemap.statusCode === 200 ? decodeBody(sitemap.body) : "";
+    if (
+      sitemap.statusCode === 200 &&
+      !detectWebChallenge({
+        body: sitemapBody,
+        headers: sitemap.headers,
+        statusCode: sitemap.statusCode,
+      }).detected
+    ) {
+      web.sitemapUrls = [...sitemapBody.matchAll(/<loc>\s*([^<]+)\s*<\/loc>/gi)]
         .map((match) => decodeXml(match[1]))
         .filter((url) => url.startsWith("https://"))
         .slice(0, 500);
@@ -788,6 +1062,13 @@ async function runPathsStage(
     });
   } catch (error) {
     context.warnings.add(`Error-page baseline: ${errorMessage(error)}`);
+  }
+  if (baseline && [403, 429, 503].includes(baseline.statusCode)) {
+    context.warnings.add(
+      `Public path probes were skipped because the random-path baseline returned HTTP ${baseline.statusCode}; individual path results would not be trustworthy.`,
+    );
+    const web = combinedWeb(options.priorStageResults);
+    return outcome(context, { web }, []);
   }
 
   const probes = await mapWithConcurrency(paths, 6, async (path) => {
@@ -2093,12 +2374,14 @@ function emptyWebProfile(): PublicWebProfile {
     headers: {},
     hreflangs: [],
     metadata: {},
+    networkRequests: [],
     paths: [],
     robotsPaths: [],
     scannedPages: [],
     scriptSources: [],
     sitemapUrls: [],
     jsAnalysis: null,
+    retrieval: null,
   };
 }
 
@@ -2122,11 +2405,13 @@ export function combinedWeb(
     Object.assign(merged.headers, web.headers);
     merged.hreflangs.push(...web.hreflangs);
     Object.assign(merged.metadata, web.metadata);
+    merged.networkRequests?.push(...(web.networkRequests ?? []));
     merged.paths.push(...web.paths);
     merged.robotsPaths.push(...web.robotsPaths);
     merged.scannedPages?.push(...(web.scannedPages ?? []));
     merged.scriptSources.push(...web.scriptSources);
     merged.sitemapUrls.push(...web.sitemapUrls);
+    if (web.retrieval) merged.retrieval = web.retrieval;
     if (web.apiSchemaAnalysis) {
       merged.apiSchemaAnalysis = web.apiSchemaAnalysis;
     }
@@ -2141,12 +2426,87 @@ export function combinedWeb(
   merged.apiSurface = mergeApiSurface(merged.apiSurface ?? []).slice(0, 250);
   merged.cookieNames = unique(merged.cookieNames);
   merged.hreflangs = unique(merged.hreflangs);
+  merged.networkRequests = dedupeBy(
+    merged.networkRequests ?? [],
+    (item) => `${item.method}:${item.urlTemplate}`,
+  ).slice(0, 500);
   merged.paths = dedupeBy(merged.paths, (item) => item.path);
   merged.robotsPaths = unique(merged.robotsPaths);
   merged.scannedPages = unique(merged.scannedPages ?? []);
   merged.scriptSources = unique(merged.scriptSources);
   merged.sitemapUrls = unique(merged.sitemapUrls);
   return merged;
+}
+
+function apiSurfaceFromNetwork(
+  requests: WebNetworkRequestEvidence[],
+  observedAt: string,
+): ApiEndpointEvidence[] {
+  return requests
+    .filter(isApiLikeNetworkRequest)
+    .map((request) => ({
+      authHints: request.headerNames
+        .filter((name) => /authorization|api[-_]?key|x-auth-token/i.test(name))
+        .map((name) => `Request header: ${name}`),
+      confidence: "confirmed" as const,
+      firstParty: request.firstParty,
+      firstSeenAt: request.firstSeenAt || observedAt,
+      host: request.host,
+      lastSeenAt: request.lastSeenAt || observedAt,
+      method: request.method,
+      protocol: /graphql/i.test(request.path)
+        ? ("graphql" as const)
+        : /^wss?:/i.test(request.urlTemplate)
+          ? ("websocket" as const)
+          : ("http" as const),
+      request: {
+        contentTypes: [],
+        fields: request.requestBodyFields.map((name) => ({
+          location: "body" as const,
+          name,
+          required: null,
+          type: "unknown",
+        })),
+        headerNames: request.headerNames,
+        queryParameters: request.queryParameters,
+      },
+      response: {
+        contentTypes: request.contentType ? [request.contentType] : [],
+        fields: [],
+        statusCodes:
+          request.statusCode === null ? [] : [String(request.statusCode)],
+      },
+      sensitiveValuesRedacted: true as const,
+      sources: [
+        {
+          detail: "Observed in the rendered page's browser network activity",
+          lineNumber: null,
+          sourceType: "network" as const,
+          sourceUrl: request.urlTemplate,
+        },
+      ],
+      urlTemplate: request.urlTemplate,
+    }));
+}
+
+function isApiLikeNetworkRequest(
+  request: WebNetworkRequestEvidence,
+): boolean {
+  return Boolean(
+    /xhr|fetch|websocket|eventsource/i.test(request.resourceType ?? "") ||
+      /json|graphql|event-stream/i.test(request.contentType ?? "") ||
+      /(?:^|\/)(?:api|graphql|collect|capture|events?|ingest|track)(?:\/|$)/i.test(
+        request.path,
+      ) ||
+      !["GET", "HEAD", "OPTIONS"].includes(request.method),
+  );
+}
+
+class DirectHomepageSupersededError extends Error {
+  constructor() {
+    super("Spider rendered evidence already recovered the homepage.");
+    this.name = "DirectHomepageSupersededError";
+  }
 }
 
 function uniqueFoundationIps(

@@ -1301,6 +1301,10 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
   const scannedPages = web?.scannedPages ?? [];
   const jsAnalysis = web?.jsAnalysis ?? null;
   const hasPageCoverage = Array.isArray(web?.scannedPages);
+  const retrieval = web?.retrieval ?? null;
+  const websiteEvidenceUnavailable =
+    retrieval?.coverage === "blocked" ||
+    retrieval?.coverage === "unavailable";
   return (
     <>
       <PanelIntro
@@ -1312,6 +1316,14 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
         <div className="website-summary">
           <dl className="detail-grid">
             <Detail label="Scan result" value={website.status} />
+            <Detail
+              label="Evidence source"
+              value={
+                website.source === "spider-rendered"
+                  ? "Spider rendered fallback"
+                  : "Direct HTTPS"
+              }
+            />
             <Detail
               label="HTTP response"
               value={website.statusCode === null ? "No response" : String(website.statusCode)}
@@ -1372,6 +1384,80 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
       )}
       {web ? (
         <>
+          {retrieval ? (
+            <div className="evidence-group">
+              <SectionTitle title="Website retrieval coverage" />
+              <dl className="detail-grid">
+                <Detail
+                  label="Coverage"
+                  value={
+                    retrieval.coverage === "spider-rendered"
+                      ? "Recovered with Spider"
+                      : retrieval.coverage === "direct"
+                        ? "Direct page inspected"
+                        : "Website evidence not inspected"
+                  }
+                />
+                <Detail
+                  label="Direct response"
+                  value={
+                    retrieval.directStatusCode === null
+                      ? "No response"
+                      : `HTTP ${retrieval.directStatusCode}`
+                  }
+                />
+                <Detail
+                  label="Direct block"
+                  value={retrieval.challengeReason ?? "None detected"}
+                />
+                <Detail
+                  label="Challenge provider"
+                  value={retrieval.challengeProvider ?? "Not identified"}
+                />
+                <Detail
+                  label="Spider outcome"
+                  value={retrieval.spider.outcome}
+                />
+                <Detail
+                  label="Spider checked"
+                  value={formatTimestamp(retrieval.spider.checkedAt)}
+                />
+                <Detail
+                  label="Per-scan cost ceiling"
+                  value={`${retrieval.spider.creditCap} credits ($0.01)`}
+                />
+                <Detail
+                  label="Credits reported"
+                  value={
+                    retrieval.spider.creditsUsed === null
+                      ? "Not returned by provider"
+                      : String(retrieval.spider.creditsUsed)
+                  }
+                />
+                <Detail
+                  label="Rendered network requests"
+                  value={String(retrieval.spider.networkRequestCount)}
+                />
+                <Detail
+                  label="Spider cache"
+                  value={`${retrieval.spider.cacheMaxAgeHours} hours`}
+                />
+              </dl>
+              <p className="panel-note">
+                {retrieval.coverage === "spider-rendered"
+                  ? "The direct page was blocked, so SenderStack inspected one Spider-rendered page. Only normalized public evidence is stored; raw traffic, cookies, token values, and payload values are discarded."
+                  : retrieval.spider.error ??
+                    "Spider was not needed because direct website evidence was available."}
+              </p>
+            </div>
+          ) : null}
+          {websiteEvidenceUnavailable ? (
+            <p className="panel-note">
+              The website could not be inspected reliably. Counts below describe
+              only other public sources and must not be read as proof that the
+              website has no scripts, APIs, pixels, or technologies.
+            </p>
+          ) : null}
           <div className="evidence-group">
             <SectionTitle title="Site architecture and markets" />
             <div className="website-signal-grid">
@@ -1388,7 +1474,9 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
               <article>
                 <span>API surfaces</span>
                 <strong>
-                  {web.apiSurface?.length ?? web.apiEndpoints.length}
+                  {websiteEvidenceUnavailable
+                    ? "Not inspected"
+                    : web.apiSurface?.length ?? web.apiEndpoints.length}
                 </strong>
                 <small>
                   Public client-side endpoints with retained evidence
@@ -1397,7 +1485,9 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
               <article>
                 <span>Third-party script hosts</span>
                 <strong>
-                  {scriptHosts.filter((host) => !host.firstParty).length}
+                  {websiteEvidenceUnavailable
+                    ? "Not inspected"
+                    : scriptHosts.filter((host) => !host.firstParty).length}
                 </strong>
                 <small>External hosts referenced by retained scripts</small>
               </article>
@@ -1494,6 +1584,58 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
                 legacyUrls={web.apiEndpoints}
               />
             </DataDisclosure>
+            {web.networkRequests ? (
+              <DataDisclosure
+                count={web.networkRequests.length}
+                label="Rendered browser network evidence"
+              >
+                {web.networkRequests.length > 0 ? (
+                  <div className="finding-list compact-finding-list">
+                    {web.networkRequests.map((request) => (
+                      <div
+                        className="data-row"
+                        key={`${request.method}:${request.urlTemplate}`}
+                      >
+                        <div>
+                          <strong>
+                            {request.method} {request.host}
+                          </strong>
+                          <code>{request.urlTemplate}</code>
+                          <span>
+                            {[
+                              request.resourceType,
+                              request.contentType,
+                              request.statusCode === null
+                                ? null
+                                : `HTTP ${request.statusCode}`,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "Response metadata not returned"}
+                          </span>
+                          {request.queryParameters.length > 0 ||
+                          request.requestBodyFields.length > 0 ? (
+                            <span>
+                              Query fields:{" "}
+                              {request.queryParameters.join(", ") || "none"} ·
+                              Body fields:{" "}
+                              {request.requestBodyFields.join(", ") || "none"}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="source-pill">
+                          {request.firstParty ? "first party" : "third party"}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyFinding>
+                    No browser network events were returned for the rendered
+                    page.
+                  </EmptyFinding>
+                )}
+              </DataDisclosure>
+            ) : null}
             {web.apiSchemaAnalysis ? (
               <DataDisclosure
                 count={web.apiSchemaAnalysis.discoveredDocumentCount}
@@ -1821,7 +1963,7 @@ function ChangesPanel({
               />
               <GlanceCard
                 label="Public sources"
-                note="zero-cost sources queried"
+                note="core sources queried"
                 value={current.coverage.publicSourcesQueried}
               />
             </div>

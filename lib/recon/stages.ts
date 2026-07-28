@@ -241,6 +241,15 @@ export type RunStageOptions = DnsClientOptions & {
   priorStageResults?: Partial<Record<ReconStageId, ReconStageResult>>;
   publicFetcher?: typeof fetch;
   resolveAddresses?: (hostname: string) => Promise<string[]>;
+  spiderAllowed?: boolean;
+  spiderApiKey?: string | null;
+  spiderDailyLimit?: number;
+  spiderFetcher?: typeof fetch;
+  spiderPrincipalId?: string | null;
+  spiderQuotaConsumer?: (
+    principalId: string,
+    dailyLimit: number,
+  ) => Promise<boolean>;
   websiteOptions?: Omit<WebsiteScanOptions, "initialDnsResults">;
 };
 
@@ -325,7 +334,7 @@ export async function runReconStage(
       stage,
       technologies: outcome.technologies,
       warnings: outcome.warnings,
-      website: null,
+      website: outcome.website ?? null,
     };
   }
 
@@ -478,7 +487,10 @@ export function assembleReconResult(
   const serviceRecords = stages.flatMap((stage) => stage.serviceRecords);
   const spf = stageResults.spf?.spf as SpfResolution;
   const dkim = stageResults.mail?.dkim ?? [];
-  const website = stageResults.website?.website ?? undefined;
+  const website =
+    stageResults["spider-render"]?.website ??
+    stageResults.website?.website ??
+    undefined;
   const warnings = new Set(stages.flatMap((stage) => stage.warnings));
   for (const warning of spf.warnings) warnings.add(warning);
   if (spf.error) warnings.add(spf.error);
@@ -560,6 +572,14 @@ export function assembleReconResult(
     stageResults,
     technologies,
   });
+  const webCoverage = synthesized.publicIntelligence.web.retrieval?.coverage;
+  if (
+    webCoverage === "blocked" ||
+    webCoverage === "unavailable" ||
+    (!webCoverage && website?.status === "blocked")
+  ) {
+    hasPostureWarnings = true;
+  }
   const domainHasAnyAnswer = foundation.some(
     (query) => query.records.length > 0,
   );
@@ -602,7 +622,7 @@ export function assembleReconResult(
       probedCnames: serviceRecords,
       srv: mailRecords.filter((query) => query.type === "SRV"),
     },
-    schemaVersion: 6,
+    schemaVersion: 7,
     securityPosture: synthesized.securityPosture,
     spf,
     spfPosture,

@@ -1,8 +1,10 @@
 # SenderStack
 
 SenderStack turns a public domain into a dated, evidence-backed inventory of
-technology, infrastructure, security posture, and business signals. It uses
-free public records only; no paid enrichment provider or API key is required.
+technology, infrastructure, security posture, and business signals. Its core
+scan uses free public records. When direct website access is blocked, an
+explicitly configured Spider.cloud key can recover one rendered page under a
+hard one-cent ceiling; the rest of the scan remains available without it.
 
 ## Coverage
 
@@ -22,6 +24,9 @@ The scanner combines:
   dependency traversal, provider endpoint, SDK-configuration detection, and
   structured public API methods/payload shapes from forms, JavaScript,
   source maps, and public OpenAPI/Swagger documents;
+- an automatic, one-page Spider.cloud fallback for direct 403/CAPTCHA/browser
+  challenges, including normalized rendered network requests, API request
+  shapes, and technology signals without retaining traffic or secret values;
 - public Wayback history, exact package-registry associations, and NVD leads for
   observed software versions;
 - composite email/web/DNS/TLS/exposure grades, business-profile inference,
@@ -72,6 +77,11 @@ status, severity, confidence, source, query, meaning, first-seen, last-seen,
 checked-at, and raw metadata columns. The inventory toolbar also exports every
 saved domain as one complete JSON file.
 
+When website access is blocked, the report distinguishes “not inspected” from
+an observed absence. It shows whether Spider recovered the page, the direct
+status/challenge, checked time, request count, 24-hour cache policy, 100-credit
+per-scan ceiling, and any provider-reported credit use.
+
 Email lookup is GHunt-only. It requires the user&apos;s authenticated local GHunt
 bridge and returns a dated Google identity report with Gaia ID, account type,
 activated services, Maps contribution counts, Calendar exposure, Play Games
@@ -102,17 +112,19 @@ npm run types
 
 Tests cover parsing, recursive SPF limits, staged reconnaissance, public-source
 fixtures, hostname-boundary rejection, evidence shape, private-network blocking,
-500-label coverage, website fingerprints, JSON/CSV export completeness and
-escaping, account cryptography, dependency-aware stage scheduling, the OpenAPI
+500-label coverage, website fingerprints, challenge-page suppression,
+cost-capped Spider construction, network-value redaction, JSON/CSV export
+completeness and escaping, account cryptography, dependency-aware stage scheduling, the OpenAPI
 contract, an MCP protocol handshake, production build output, and product
 metadata.
 
 ## Why scans are staged
 
 Cloudflare Workers Free allows 50 external subrequests per invocation.
-SenderStack therefore runs 44 bounded, resumable stages:
+SenderStack therefore runs 45 bounded, resumable stages:
 
-1. the original eight DNS, mail, service, and website stages;
+1. the original eight DNS, mail, service, and website stages plus one
+   blocked-page-only Spider rendered fallback;
 2. one Certificate Transparency stage;
 3. twenty-two DNS-discovery stages, each resolving at most 23 labels with A and
    AAAA questions (CNAME chains are parsed from those answers);
@@ -181,6 +193,8 @@ Learning-queue review additionally requires a GitHub login listed in
   login attempts, and revocable hashed sessions.
 - `api_keys`, `api_usage_daily`, `api_rate_windows`: hashed API credentials and
   bounded usage accounting.
+- `spider_usage_daily`: per-authenticated-user daily rendered-fallback usage
+  and reserved-credit accounting.
 - `user_domains`: private account-to-domain inventory associations.
 - `ct_subdomains`, `domain_asns`, `domain_certificates`, `domain_whois`:
   structured public-intelligence records.
@@ -193,9 +207,19 @@ Runtime initialization is defensive and Drizzle migrations are stored under
 
 ## Cost and source policy
 
-No paid enrichment or third-party data API keys are needed. GitHub OAuth client
-credentials are required only to enable developer accounts. Email lookup uses
-the user-authenticated local GHunt installation and no other email source.
+No paid data-enrichment provider is required. GitHub OAuth client credentials
+enable developer accounts, and email lookup uses the user-authenticated local
+GHunt installation. Spider.cloud is the only metered integration: it is called
+automatically only when direct website retrieval is classified as blocked and
+only when `SPIDER_API_KEY` is configured.
+
+Each fallback is limited to one rendered page, a 24-hour cache, and 100 credits
+for the run and page (100 credits = $0.01). It is not retried. Production calls
+require an authenticated user and default to ten fallback reservations per
+user per UTC day; `SPIDER_DAILY_USER_LIMIT` can lower that bound. Missing,
+failed, or quota-blocked Spider coverage is reported as not inspected, never as
+zero technologies or APIs.
+
 Paid-source integrations such as Shodan, SecurityTrails, DomainTools, WhoisXML,
 BuiltWith, and commercial passive DNS are intentionally absent. See
 [`docs/detection-coverage.md`](docs/detection-coverage.md) for claim strengths,

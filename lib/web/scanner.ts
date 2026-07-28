@@ -12,6 +12,7 @@ import {
   assertPublicHost,
   UnsafePublicTargetError,
 } from "./safe-fetch";
+import { detectWebChallenge } from "./challenge";
 
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_HTML_BYTES = 1_500_000;
@@ -110,8 +111,17 @@ export async function scanWebsite(
       fetched.finalUrl,
       fetched.headers,
     );
+    const challenge = detectWebChallenge({
+      body: fetched.body,
+      headers: fetched.headers,
+      statusCode: fetched.statusCode,
+    });
     const status =
-      fetched.truncated || fetched.statusCode < 200 || fetched.statusCode >= 400
+      challenge.detected
+        ? "blocked"
+        : fetched.truncated ||
+            fetched.statusCode < 200 ||
+            fetched.statusCode >= 400
         ? "limited"
         : "scanned";
     const warnings: string[] = [];
@@ -120,7 +130,11 @@ export async function scanWebsite(
         `Website scan stopped after ${options.maxHtmlBytes ?? MAX_HTML_BYTES} bytes.`,
       );
     }
-    if (fetched.statusCode < 200 || fetched.statusCode >= 400) {
+    if (challenge.detected) {
+      warnings.push(
+        `Direct website coverage was blocked: ${challenge.reason}. Challenge HTML was excluded from detections.`,
+      );
+    } else if (fetched.statusCode < 200 || fetched.statusCode >= 400) {
       warnings.push(
         `Website returned HTTP ${fetched.statusCode}; detections may describe an error or challenge page.`,
       );
@@ -131,20 +145,27 @@ export async function scanWebsite(
       lookupCount,
       report: {
         bytesRead: fetched.bytesRead,
+        challengeProvider: challenge.provider,
+        challengeReason: challenge.reason,
         contentType: fetched.contentType,
-        embeddedResourceCount: extracted.embeddedResourceCount,
+        embeddedResourceCount: challenge.detected
+          ? 0
+          : extracted.embeddedResourceCount,
         error: null,
         finalUrl: fetched.finalUrl,
-        inlineScriptCount: extracted.inlineScriptCount,
-        pageTitle: extracted.pageTitle,
+        inlineScriptCount: challenge.detected ? 0 : extracted.inlineScriptCount,
+        pageTitle: challenge.detected ? null : extracted.pageTitle,
         redirects: fetched.redirects,
         requestedUrl,
         scannedAt,
-        scriptSourceCount: extracted.scriptSourceCount,
+        scriptSourceCount: challenge.detected ? 0 : extracted.scriptSourceCount,
+        source: "direct",
         status,
         statusCode: fetched.statusCode,
       },
-      technologies: detectWebsiteTechnologies(extracted.candidates),
+      technologies: challenge.detected
+        ? []
+        : detectWebsiteTechnologies(extracted.candidates),
       warnings,
     };
   } catch (error) {
@@ -157,6 +178,8 @@ export async function scanWebsite(
       lookupCount,
       report: {
         bytesRead: 0,
+        challengeProvider: null,
+        challengeReason: null,
         contentType: null,
         embeddedResourceCount: 0,
         error: message,
@@ -167,6 +190,7 @@ export async function scanWebsite(
         requestedUrl,
         scannedAt,
         scriptSourceCount: 0,
+        source: "direct",
         status: blocked ? "blocked" : "unavailable",
         statusCode: null,
       },

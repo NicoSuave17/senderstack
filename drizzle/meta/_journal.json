@@ -57,6 +57,13 @@
       "when": 1785199948978,
       "tag": "0007_ghunt_email_only",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1785255527690,
+      "tag": "0008_foamy_ultron",
+      "breakpoints": true
     }
   ]
 }

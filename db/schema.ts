@@ -202,6 +202,21 @@ export const apiRateWindows = sqliteTable(
   ],
 );
 
+export const spiderUsageDaily = sqliteTable(
+  "spider_usage_daily",
+  {
+    principalId: text("principal_id").notNull(),
+    usageDate: text("usage_date").notNull(),
+    requestCount: integer("request_count").notNull().default(0),
+    creditsReserved: integer("credits_reserved").notNull().default(0),
+    lastRequestAt: integer("last_request_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.principalId, table.usageDate] }),
+    index("spider_usage_daily_date_idx").on(table.usageDate),
+  ],
+);
+
 export const userDomains = sqliteTable(
   "user_domains",
   {

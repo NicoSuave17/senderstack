@@ -19,12 +19,16 @@ export function dependenciesForStage(
 ): readonly ReconStageId[] {
   if (stage === "foundation") return [];
   if (stage === "asn") return ADDRESS_DISCOVERY_STAGES;
+  if (stage === "spider-render") {
+    return ["foundation", "website"];
+  }
   if (stage === "paths-1" || stage === "paths-2" || stage === "js-analysis") {
-    return ["foundation", "web-deep"];
+    return ["foundation", "spider-render", "web-deep"];
   }
   if (stage === "api-schema") {
     return [
       "foundation",
+      "spider-render",
       "web-deep",
       "paths-1",
       "paths-2",
@@ -34,6 +38,7 @@ export function dependenciesForStage(
   if (stage === "cve") return PRE_CVE_STAGES;
   if (stage === "learning") return PRE_LEARNING_STAGES;
   if (stage === "passive-dns") return PRE_HISTORY_STAGES;
+  if (stage === "web-deep") return ["foundation", "spider-render"];
   return FOUNDATION_DEPENDENCY;
 }
 

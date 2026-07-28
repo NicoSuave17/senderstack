@@ -143,7 +143,7 @@ test("runs every reconnaissance stage and assembles a comprehensive report", asy
   }
 
   const report = assembleReconResult("acme.test", stages);
-  assert.equal(report.schemaVersion, 6);
+  assert.equal(report.schemaVersion, 7);
   assert.equal(
     report.coverage.completedStages.length,
     RECON_STAGE_IDS.length,

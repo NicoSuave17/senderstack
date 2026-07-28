@@ -9,9 +9,9 @@ The feature is implemented and verified locally. The existing production site
 must remain owner-only until GitHub OAuth is configured and the public-release
 checklist below is explicitly approved.
 
-No paid data service is required. GitHub OAuth is free authentication
-infrastructure; every scan source remains part of SenderStack's zero-cost public
-evidence pipeline.
+No paid data service is required for the core scan. GitHub OAuth is free
+authentication infrastructure. Spider.cloud is the sole optional metered source
+and runs only as a bounded fallback when direct website retrieval is blocked.
 
 ## Account and credential model
 
@@ -122,6 +122,17 @@ Optional administrative allowlist:
 ADMIN_GITHUB_LOGINS=github-login-one,github-login-two
 ```
 
+Optional, metered blocked-page fallback:
+
+```text
+SPIDER_API_KEY
+SPIDER_DAILY_USER_LIMIT=10
+```
+
+`SPIDER_API_KEY` is a server runtime secret. It enables one cost-capped rendered
+page only when direct website access is blocked. See
+[`spider-cloud-integration.md`](spider-cloud-integration.md).
+
 Use separate OAuth Apps for local and production environments. Callback URLs:
 
 ```text
@@ -135,9 +146,10 @@ Never commit the GitHub client secret or generated SenderStack API keys.
 
 1. Create the production GitHub OAuth App with the exact production callback.
 2. Add `GITHUB_CLIENT_ID`, secret `GITHUB_CLIENT_SECRET`, and
-   `ADMIN_GITHUB_LOGINS` to the production runtime.
+   `ADMIN_GITHUB_LOGINS` to the production runtime. If rendered fallback is
+   enabled, add secret `SPIDER_API_KEY` and confirm the daily limit.
 3. Apply pending D1 migrations through
-   `drizzle/0006_curly_pete_wisdom.sql`.
+   `drizzle/0008_foamy_ultron.sql`.
 4. Run the production build and migration verification.
 5. Confirm GitHub sign-in, sign-out, key creation, key revocation, and account
    inventory isolation in production.

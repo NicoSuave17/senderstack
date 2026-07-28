@@ -1,7 +1,9 @@
 # Detection coverage and evidence policy
 
-This document is the source of truth for what SenderStack may claim from free
-public records. The scanner does not depend on paid enrichment providers.
+This document is the source of truth for what SenderStack may claim from public
+records. The core scanner does not depend on paid enrichment providers.
+Spider.cloud is an optional, explicitly cost-capped retrieval fallback rather
+than a data-enrichment source.
 
 ## Governing constraints
 
@@ -22,6 +24,11 @@ public records. The scanner does not depend on paid enrichment providers.
   as proof of ownership or product use. The claim explains the limitation.
 - Unknown fingerprints are stored as learning observations. They are never
   silently promoted into a provider claim.
+- HTML identified as a CAPTCHA, WAF, or browser-verification challenge is
+  excluded from technology, script, API, and path evidence.
+- Spider-rendered evidence stores normalized URL templates, names, statuses,
+  and field shapes only. Raw traffic, response bodies, cookie/token/header
+  values, and literal payload values are discarded before stage persistence.
 
 ## Zero-cost public sources
 
@@ -33,6 +40,7 @@ public records. The scanner does not depend on paid enrichment providers.
 | HSTS preload API | Browser preload membership | 1 request |
 | SSL Labs public API | Cached certificate and TLS grade only; never starts a new scan | 1 cache-only request |
 | Public HTTPS site | Initial HTML, forms, headers, cookies, robots, sitemap, favicon, public paths, up to three representative same-site pages, bounded JavaScript dependency traversal, and public OpenAPI/Swagger documents | HTTPS only; 3 representative pages; 16 JS resources; 2 MB JS total; import depth 2; 6 API-document requests |
+| Spider.cloud `/v1/unblocker` | One JavaScript-rendered homepage only after direct access is classified as blocked; normalized browser network and request-shape evidence | Optional metered fallback; 1 page; 24-hour cache; 100 credits ($0.01) per run/page; no retry; authenticated daily quota |
 | Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
 | NVD | CVE leads for evidence-backed software versions | 2 version queries |
@@ -57,6 +65,7 @@ public records. The scanner does not depend on paid enrichment providers.
 | Path / API / well-known | Distinct 200/401/403 `HEAD` responses compared with a not-found baseline | Strong existence lead; no auth attempted |
 | JavaScript / source map | Prioritized entry assets plus resolvable static/dynamic imports, APIs, analytics IDs, framework/build signatures, provider endpoints, SDK configuration, and redacted key shapes | Strong asset evidence; 16 resources, 500 KB each, 2 MB total, depth 2, 4 source-map attempts |
 | Structured API surface | HTML forms plus AST analysis of `fetch`, Axios instances, XMLHttpRequest, GraphQL clients, WebSocket, server-sent events, source-map source, and public OpenAPI/Swagger JSON or YAML | Confirmed for published forms/schemas; strong for static calls; indicative for unattached endpoint strings |
+| Rendered network | Browser-observed public request URL templates, methods, response status/content type, resource type, header names, query names, and top-level body field names | Confirmed rendered-page observation; values and response bodies are discarded; one-page coverage only |
 | Representative pages | Homepage links and sitemap URLs are ranked for distinct pricing, authentication, product, solution, documentation, content, and company page templates | Confirmed static page evidence; same input/final-site hosts only; 3 additional pages |
 | Shared provider registry | Signal-specific aliases across DNS, structured metadata, script URLs, JavaScript bodies, cookies, and embedded resources | Confidence is assigned per evidence clause; exact hostname boundaries are enforced |
 | Favicon hash | Local Shodan-compatible MurmurHash3 value | Confirmed local fingerprint; no paid reverse lookup |
@@ -177,6 +186,11 @@ use.
 - Runtime-only tags, consent-delayed code, computed chunk URLs, import-map-only
   bare specifiers, and single-page navigation are not visible unless a retained
   page or inspected bundle contains a static signature.
+- Spider rendering covers one initial public page and its load-time network
+  activity. It does not click consent controls, log in, navigate the SPA,
+  crawl the site, take screenshots, run search, or guarantee every conditional
+  tag. A disabled, failed, or quota-blocked fallback is an unavailable source,
+  not a clean absence.
 - JavaScript configuration details describe only the inspected public asset.
   They do not prove which events actually reached a provider or how downstream
   data is retained.

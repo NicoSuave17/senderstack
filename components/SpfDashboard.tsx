@@ -237,7 +237,7 @@ export function SpfDashboard() {
           <h1>Reveal the stack behind any domain.</h1>
           <p className="hero-description">
             Map infrastructure, certificates, software, APIs, historical URLs,
-            security posture, and business signals from free public evidence.
+            security posture, and business signals from public evidence.
           </p>
         </div>
 
@@ -313,7 +313,7 @@ export function SpfDashboard() {
               <p className="scanner-hint">
                 {isPlainEmailInput(domainInput)
                   ? "Email detected. Submitting will run GHunt through your authenticated local bridge, not the company-domain scan."
-                  : "Runs bounded, resumable public-record stages with no paid data providers. Unknown fingerprints enter a learning queue instead of becoming guesses."}
+                  : "Runs bounded, resumable public-record stages. If direct website access is blocked, an authenticated scan can use one cost-capped rendered fallback. Unknown fingerprints enter a learning queue instead of becoming guesses."}
               </p>
               {scanProgress ? (
                 <div
@@ -431,9 +431,10 @@ export function SpfDashboard() {
 
       <footer className="site-footer">
         <p>
-          SenderStack uses free public DNS, web, certificate, registration,
-          routing, archive, package, and vulnerability sources. Every claim
-          retains its evidence; unknown signals are stored for catalog learning.
+          SenderStack uses public DNS, web, certificate, registration, routing,
+          archive, package, and vulnerability sources, plus an optional
+          cost-capped rendered fallback for blocked pages. Every claim retains
+          its evidence; unknown signals are stored for catalog learning.
         </p>
         <a href="/api/health">System status</a>
       </footer>
@@ -913,7 +914,8 @@ function isReconResult(value: unknown): value is ReconResult {
       value.schemaVersion === 3 ||
       value.schemaVersion === 4 ||
       value.schemaVersion === 5 ||
-      value.schemaVersion === 6),
+      value.schemaVersion === 6 ||
+      value.schemaVersion === 7),
   );
 }
 
@@ -1002,6 +1004,7 @@ function stageLabel(stage: ReconStageId): string {
     tls: "Reviewing TLS and HSTS",
     wayback: "Reading public web history",
     "web-deep": "Analyzing web security and metadata",
+    "spider-render": "Recovering blocked website evidence",
     website: "Reading website technologies",
     whois: "Reading public registration data",
   };

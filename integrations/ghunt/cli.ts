@@ -165,6 +165,7 @@ export function buildGhuntEnv(profileName = DEFAULT_PROFILE_NAME): NodeJS.Proces
   const cacheHome = join(profileHome, ".cache");
 
   return {
+    ...process.env,
     APPDATA: process.platform === "win32" ? join(profileHome, "AppData", "Roaming") : undefined,
     ALL_PROXY: process.env.ALL_PROXY,
     CAAS_ARTIFACTORY_CARGO_REGISTRY: process.env.CAAS_ARTIFACTORY_CARGO_REGISTRY,

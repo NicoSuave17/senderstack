@@ -183,6 +183,16 @@ async function initializeSchema(): Promise<void> {
       )
     `),
     d1.prepare(`
+      CREATE TABLE IF NOT EXISTS spider_usage_daily (
+        principal_id TEXT NOT NULL,
+        usage_date TEXT NOT NULL,
+        request_count INTEGER NOT NULL DEFAULT 0,
+        credits_reserved INTEGER NOT NULL DEFAULT 0,
+        last_request_at INTEGER NOT NULL,
+        PRIMARY KEY (principal_id, usage_date)
+      )
+    `),
+    d1.prepare(`
       CREATE TABLE IF NOT EXISTS user_domains (
         user_id TEXT NOT NULL,
         domain_id TEXT NOT NULL,
@@ -374,6 +384,9 @@ async function initializeSchema(): Promise<void> {
     ),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS api_rate_windows_started_idx ON api_rate_windows(window_started_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS spider_usage_daily_date_idx ON spider_usage_daily(usage_date)",
     ),
     d1.prepare(
       "CREATE INDEX IF NOT EXISTS user_domains_domain_idx ON user_domains(domain_id)",

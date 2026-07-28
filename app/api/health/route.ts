@@ -1,4 +1,5 @@
 import { ensureSchema, getD1 } from "@/db";
+import { runtimeValue } from "@/lib/auth/runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,9 @@ export async function GET(): Promise<Response> {
       {
         database: "connected",
         domainCount: result?.domain_count ?? 0,
+        integrations: {
+          spiderConfigured: Boolean(runtimeValue("SPIDER_API_KEY")),
+        },
         service: "domain-intelligence",
         status: "ok",
       },

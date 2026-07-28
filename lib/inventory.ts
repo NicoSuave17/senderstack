@@ -258,6 +258,7 @@ export async function saveReconResult(
   );
   if (successfulLookup) {
     refreshApiSurfaceHistory(resolution, previousResult, now);
+    refreshNetworkEvidenceHistory(resolution, previousResult, now);
   }
   const scanOwner = scanId
     ? await d1
@@ -814,6 +815,30 @@ function refreshApiSurfaceHistory(
         ? earlier.firstSeenAt
         : endpoint.firstSeenAt;
     endpoint.lastSeenAt = observedAtIso;
+  }
+}
+
+function refreshNetworkEvidenceHistory(
+  resolution: ReconResult,
+  previousResult: ReconResult | null,
+  observedAt: number,
+): void {
+  const current = resolution.publicIntelligence.web.networkRequests;
+  if (!current) return;
+  const observedAtIso = new Date(observedAt).toISOString();
+  const previous =
+    previousResult?.publicIntelligence.web.networkRequests ?? [];
+  for (const request of current) {
+    const earlier = previous.find(
+      (candidate) =>
+        candidate.method === request.method &&
+        candidate.urlTemplate === request.urlTemplate,
+    );
+    request.firstSeenAt =
+      earlier && earlier.firstSeenAt < request.firstSeenAt
+        ? earlier.firstSeenAt
+        : request.firstSeenAt;
+    request.lastSeenAt = observedAtIso;
   }
 }
 

@@ -32,6 +32,11 @@ import {
   type ReconScanSession,
   type ReconStageId,
 } from "@/lib/recon/types";
+import { runtimeValue } from "@/lib/auth/runtime";
+import {
+  consumeSpiderDailyQuota,
+  DEFAULT_SPIDER_DAILY_USER_LIMIT,
+} from "@/lib/spider/quota";
 
 export const dynamic = "force-dynamic";
 
@@ -211,6 +216,14 @@ export async function runScanStageRequest(
     const stageResult = await runReconStage(domain, requestedStage, {
       initialDnsResults: session.stageResults.foundation?.foundation,
       priorStageResults: session.stageResults,
+      spiderAllowed:
+        Boolean(session.userId) || Boolean(options.allowAnyExistingScan),
+      spiderApiKey: runtimeValue("SPIDER_API_KEY"),
+      spiderDailyLimit: configuredSpiderDailyLimit(),
+      spiderPrincipalId:
+        session.userId ??
+        (options.allowAnyExistingScan ? "local-development" : null),
+      spiderQuotaConsumer: consumeSpiderDailyQuota,
     });
     if (requestedStage === "learning") {
       stageResult.technologies = mergeTechnologies(
@@ -279,6 +292,15 @@ export async function runScanStageRequest(
       { status: isInputError ? 400 : 500 },
     );
   }
+}
+
+function configuredSpiderDailyLimit(): number {
+  const value = runtimeValue("SPIDER_DAILY_USER_LIMIT");
+  if (!value) return DEFAULT_SPIDER_DAILY_USER_LIMIT;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 1_000
+    ? parsed
+    : DEFAULT_SPIDER_DAILY_USER_LIMIT;
 }
 
 function completedSession(

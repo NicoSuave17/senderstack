@@ -65,6 +65,7 @@ test("exposes only dependency-ready reconnaissance stages", () => {
   assert.deepEqual(dependenciesForStage("asn"), addressDiscovery);
   assert.deepEqual(dependenciesForStage("api-schema"), [
     "foundation",
+    "spider-render",
     "web-deep",
     "paths-1",
     "paths-2",

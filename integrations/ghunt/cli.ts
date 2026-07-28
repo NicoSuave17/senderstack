@@ -343,9 +343,15 @@ export async function runGhuntEmailLookup(
     );
 
     if (result.code !== 0) {
-      throw new Error(
-        `GHunt email lookup failed with exit code ${result.code}.\n${formatProcessFailure(result)}`,
+      console.error(
+        JSON.stringify({
+          code: result.code,
+          diagnostic: formatProcessFailure(result).slice(-2_000),
+          event: "ghunt_email_adapter_failed",
+          timedOut: result.timedOut,
+        }),
       );
+      throw new Error(summarizeGhuntEmailFailure(result));
     }
 
     if (!(await fileExists(jsonPath))) {
@@ -1013,6 +1019,21 @@ function extractGhuntWarnings(stdout: string, stderr: string): string[] {
 function formatProcessFailure(result: GhuntRunResult): string {
   const chunks = [result.stdout.trim(), result.stderr.trim()].filter(Boolean);
   return chunks.join("\n");
+}
+
+function summarizeGhuntEmailFailure(result: GhuntRunResult): string {
+  if (result.timedOut) {
+    return "GHunt timed out while checking Google. Try the lookup again.";
+  }
+
+  const diagnostic = formatProcessFailure(result);
+  if (/no stored session found|stored session is corrupted/i.test(diagnostic)) {
+    return "The local GHunt profile is no longer authenticated. Sign in again from Account.";
+  }
+  if (/traceback|keyerror|attributeerror|typeerror/i.test(diagnostic)) {
+    return "Google returned profile data that GHunt could not parse. The local bridge logged the technical detail.";
+  }
+  return "GHunt could not complete this email lookup. Check the local bridge terminal and try again.";
 }
 
 async function spawnProcess(

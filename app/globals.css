@@ -1938,6 +1938,135 @@ summary:focus-visible {
   margin-top: 16px;
 }
 
+.api-surface-list {
+  display: grid;
+  gap: 8px;
+}
+
+.api-surface-list > .panel-note {
+  margin: 0 0 4px;
+}
+
+.api-endpoint-card {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.api-endpoint-trigger {
+  display: grid;
+  width: 100%;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: center;
+  padding: 12px 13px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  text-align: left;
+}
+
+.api-endpoint-trigger:hover,
+.api-endpoint-trigger[aria-expanded="true"] {
+  background: #f3f5f1;
+}
+
+.api-endpoint-identity {
+  display: flex;
+  min-width: 0;
+  gap: 9px;
+  align-items: center;
+}
+
+.api-endpoint-identity code {
+  overflow-wrap: anywhere;
+  color: #31413c;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.api-method {
+  min-width: 48px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: #dff4ec;
+  color: var(--accent-dark);
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 8px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.api-endpoint-pills {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+
+.api-endpoint-toggle {
+  display: grid;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  color: var(--accent-dark);
+  font-size: 15px;
+}
+
+.api-endpoint-details {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.api-shape {
+  display: grid;
+  gap: 7px;
+}
+
+.api-shape > strong {
+  color: var(--ink);
+  font-size: 10px;
+}
+
+.api-shape > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.api-field-list {
+  display: flex;
+  margin: 0;
+  padding: 0;
+  gap: 6px;
+  flex-wrap: wrap;
+  list-style: none;
+}
+
+.api-field-list code {
+  display: inline-flex;
+  padding: 6px 7px;
+  border-radius: 6px;
+  background: #edf1ed;
+  color: #42514c;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 8px;
+}
+
+.api-shape .plain-list li {
+  display: grid;
+  gap: 5px;
+}
+
+.api-shape .plain-list small,
+.api-shape .plain-list code {
+  overflow-wrap: anywhere;
+}
+
 .evidence-proof-list {
   display: grid;
   gap: 8px;
@@ -2754,6 +2883,18 @@ summary:focus-visible {
   .data-row,
   .raw-dns-group {
     grid-template-columns: 1fr;
+  }
+
+  .api-endpoint-trigger {
+    grid-template-columns: 1fr;
+  }
+
+  .api-endpoint-identity {
+    align-items: flex-start;
+  }
+
+  .api-endpoint-pills {
+    justify-content: flex-start;
   }
 
   .data-row > div:last-child {

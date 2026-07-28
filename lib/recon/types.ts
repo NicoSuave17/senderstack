@@ -345,9 +345,68 @@ export type JavaScriptAnalysisSummary = {
   truncated: boolean;
 };
 
+export type ApiDiscoverySourceType =
+  | "html-form"
+  | "html-source"
+  | "inline-script"
+  | "javascript"
+  | "openapi"
+  | "source-map";
+
+export type ApiPayloadField = {
+  location: "body" | "header" | "path" | "query" | "response";
+  name: string;
+  required: boolean | null;
+  type: string;
+};
+
+export type ApiEndpointSource = {
+  detail: string;
+  lineNumber: number | null;
+  sourceType: ApiDiscoverySourceType;
+  sourceUrl: string;
+};
+
+export type ApiEndpointEvidence = {
+  authHints: string[];
+  confidence: Confidence;
+  firstParty: boolean;
+  firstSeenAt: string;
+  host: string | null;
+  lastSeenAt: string;
+  method: string | null;
+  protocol: "graphql" | "http" | "sse" | "websocket";
+  request: {
+    contentTypes: string[];
+    fields: ApiPayloadField[];
+    headerNames: string[];
+    queryParameters: string[];
+  };
+  response: {
+    contentTypes: string[];
+    fields: ApiPayloadField[];
+    statusCodes: string[];
+  };
+  sensitiveValuesRedacted: true;
+  sources: ApiEndpointSource[];
+  urlTemplate: string;
+};
+
+export type ApiSchemaAnalysisSummary = {
+  attemptedDocumentCount: number;
+  discoveredDocumentCount: number;
+  documentUrls: string[];
+  endpointCount: number;
+  parsedDocumentCount: number;
+  truncated: boolean;
+};
+
 export type PublicWebProfile = {
   analyticsIds: string[];
   apiEndpoints: string[];
+  apiSchemaAnalysis?: ApiSchemaAnalysisSummary | null;
+  apiSchemaUrls?: string[];
+  apiSurface?: ApiEndpointEvidence[];
   cookieNames: string[];
   faviconHash: number | null;
   headers: Record<string, string>;
@@ -597,6 +656,7 @@ export const RECON_STAGE_IDS = [
   "paths-1",
   "paths-2",
   "js-analysis",
+  "api-schema",
   "wayback",
   "packages",
   "whois",

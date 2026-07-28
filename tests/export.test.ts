@@ -158,6 +158,53 @@ const recon = {
     web: {
       analyticsIds: ["GTM-TEST123"],
       apiEndpoints: ["/api/public"],
+      apiSurface: [
+        {
+          authHints: ["Authorization header: Authorization"],
+          confidence: "strong",
+          firstParty: true,
+          firstSeenAt: "2026-07-01T00:00:00.000Z",
+          host: "example.com",
+          lastSeenAt: checkedAt,
+          method: "POST",
+          protocol: "http",
+          request: {
+            contentTypes: ["application/json"],
+            fields: [
+              {
+                location: "body",
+                name: "email",
+                required: true,
+                type: "string:email",
+              },
+            ],
+            headerNames: ["Authorization"],
+            queryParameters: [],
+          },
+          response: {
+            contentTypes: ["application/json"],
+            fields: [
+              {
+                location: "response",
+                name: "id",
+                required: false,
+                type: "string",
+              },
+            ],
+            statusCodes: ["201"],
+          },
+          sensitiveValuesRedacted: true,
+          sources: [
+            {
+              detail: "fetch() request",
+              lineNumber: 12,
+              sourceType: "javascript",
+              sourceUrl: "https://example.com/app.js",
+            },
+          ],
+          urlTemplate: "https://example.com/api/public",
+        },
+      ],
       cookieNames: ["visitor_id"],
       faviconHash: null,
       headers: { server: 'Example "Edge"' },
@@ -352,6 +399,11 @@ test("CSV export separates categories, includes dates and evidence, and escapes 
   assert.match(csv, /example-brand\.com/);
   assert.match(csv, /Legacy Analytics/);
   assert.match(csv, /"security","public path","\/admin\/"/);
+  assert.match(
+    csv,
+    /"website_history","API endpoint","POST https:\/\/example\.com\/api\/public"/,
+  );
+  assert.match(csv, /Authorization header: Authorization/);
   assert.match(csv, /"Inspected page","https:\/\/example\.com\/pricing"/);
   assert.match(csv, /"JavaScript analysis coverage","Bounded dependency traversal"/);
   assert.match(csv, /"2026-07-01T00:00:00\.000Z"/);

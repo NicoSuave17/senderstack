@@ -984,6 +984,7 @@ function stageLabel(stage: ReconStageId): string {
   }
   const labels: Partial<Record<ReconStageId, string>> = {
     asn: "Mapping public network ownership",
+    "api-schema": "Reading public API documentation",
     ct: "Reading Certificate Transparency",
     cve: "Correlating observed software versions",
     foundation: "Reading core DNS",

@@ -382,7 +382,31 @@ function addReconRows(
       meaning: "An analytics or advertising identifier visible in public page assets.",
     });
   }
-  addStringRows(add, "website_history", "API endpoint", web.apiEndpoints);
+  if ((web.apiSurface?.length ?? 0) > 0) {
+    for (const endpoint of web.apiSurface ?? []) {
+      add({
+        section: "website_history",
+        category: "API endpoint",
+        name: `${endpoint.method ?? endpoint.protocol.toUpperCase()} ${endpoint.urlTemplate}`,
+        value: endpoint.urlTemplate,
+        status: endpoint.firstParty ? "first party" : "third party",
+        confidence: endpoint.confidence,
+        source: [
+          ...new Set(endpoint.sources.map((source) => source.sourceType)),
+        ].join(", "),
+        query: [
+          ...new Set(endpoint.sources.map((source) => source.sourceUrl)),
+        ].join(" | "),
+        meaning:
+          "A public client-side endpoint or documented API operation. Payload values and credentials are redacted.",
+        first_seen: endpoint.firstSeenAt,
+        last_seen: endpoint.lastSeenAt,
+        metadata: json(endpoint),
+      });
+    }
+  } else {
+    addStringRows(add, "website_history", "API endpoint", web.apiEndpoints);
+  }
   addStringRows(add, "website_history", "Cookie name", web.cookieNames);
   addStringRows(add, "website_history", "Script source", web.scriptSources);
   addStringRows(add, "website_history", "robots.txt path", web.robotsPaths);

@@ -19,7 +19,9 @@ The scanner combines:
   passive WAF signals, cookies, metadata, JSON-LD, robots, sitemap, favicon,
   public paths, APIs, a homepage plus three representative same-site page
   templates, and up to sixteen bounded JavaScript resources with two-level
-  dependency traversal, provider endpoint, and SDK-configuration detection;
+  dependency traversal, provider endpoint, SDK-configuration detection, and
+  structured public API methods/payload shapes from forms, JavaScript,
+  source maps, and public OpenAPI/Swagger documents;
 - public Wayback history, exact package-registry associations, and NVD leads for
   observed software versions;
 - composite email/web/DNS/TLS/exposure grades, business-profile inference,
@@ -53,6 +55,12 @@ source, and the dates available for the finding. Raw DNS records and long value
 lists stay behind nested disclosures so they do not overwhelm the result.
 Public-path and CVE correlations are explicitly presented as review leads, not
 confirmed vulnerabilities.
+
+The Website & History section includes a collapsible public API surface. Each
+operation can show its method, protocol, first/third-party classification,
+redacted request and response field shapes, authentication hints, source
+location, confidence, and first/last-seen dates. SenderStack stores field names
+and types, never literal payload values, credentials, cookies, or examples.
 
 Provider evidence can also include structured public configuration details. For
 example, a PostHog bundle finding can show observed collection hosts, capture
@@ -102,14 +110,14 @@ metadata.
 ## Why scans are staged
 
 Cloudflare Workers Free allows 50 external subrequests per invocation.
-SenderStack therefore runs 43 bounded, resumable stages:
+SenderStack therefore runs 44 bounded, resumable stages:
 
 1. the original eight DNS, mail, service, and website stages;
 2. one Certificate Transparency stage;
 3. twenty-two DNS-discovery stages, each resolving at most 23 labels with A and
    AAAA questions (CNAME chains are parsed from those answers);
-4. ASN, TLS, deep-web, two path, JavaScript, Wayback, package, RDAP, and CVE
-   stages; and
+4. ASN, TLS, deep-web, two path, public API-schema, JavaScript, Wayback,
+   package, RDAP, and CVE stages; and
 5. one no-network learning stage and one first-party history stage.
 
 Each stage is idempotent, stores partial state in `recon_scan_stages`, and stays

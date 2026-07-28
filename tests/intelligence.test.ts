@@ -259,6 +259,7 @@ test("extracts PostHog usage and other provider signals from fetched bundles", a
     const project = "phc_public_project_identifier";
     const ingestion = "https://us.i.posthog.com";
     const app = "https://us.posthog.com";
+    const apiDocumentation = "/v3/api-docs";
     posthog.init(project, {
       api_host: ingestion,
       capture_pageview: true,
@@ -318,6 +319,9 @@ test("extracts PostHog usage and other provider signals from fetched bundles", a
     importedUrl,
   ]);
   assert.equal(outcome.intelligence.web?.jsAnalysis?.truncated, false);
+  assert.deepEqual(outcome.intelligence.web?.apiSchemaUrls, [
+    "https://example.test/v3/api-docs",
+  ]);
 });
 
 test("bounds JavaScript dependency traversal and reports incomplete coverage", async () => {
@@ -457,6 +461,119 @@ test("keeps combined DNS safety checks and JavaScript fetches within 48 subreque
   assert.equal(publicRequests, 16);
   assert.equal(dnsRequests + publicRequests, 48);
   assert.equal(outcome.intelligence.web?.jsAnalysis?.fetchedScriptCount, 16);
+});
+
+test("fetches confirmed public API documents with GET and parses their operations", async () => {
+  const prior: ReconStageResult = {
+    dkim: [],
+    domain: "example.test",
+    foundation: [],
+    intelligence: {
+      web: {
+        analyticsIds: [],
+        apiEndpoints: [],
+        apiSchemaUrls: [],
+        apiSurface: [],
+        cookieNames: [],
+        faviconHash: null,
+        headers: {},
+        hreflangs: [],
+        metadata: {},
+        paths: [
+          {
+            contentType: "application/json",
+            path: "/openapi.json",
+            statusCode: 200,
+          },
+        ],
+        robotsPaths: [],
+        scriptSources: [],
+        sitemapUrls: [],
+      },
+    },
+    lookupCount: 0,
+    mailRecords: [],
+    serviceRecords: [],
+    spf: null,
+    stage: "paths-2",
+    technologies: [],
+    warnings: [],
+    website: null,
+  };
+  const requests: Array<{ method: string; url: string }> = [];
+  const outcome = await runPublicIntelligenceStage(
+    "example.test",
+    "api-schema",
+    {
+      priorStageResults: { "paths-2": prior },
+      publicFetcher: (async (
+        input: URL | RequestInfo,
+        init?: RequestInit,
+      ) => {
+        requests.push({
+          method: init?.method ?? "GET",
+          url: input.toString(),
+        });
+        return Response.json({
+          openapi: "3.1.0",
+          paths: {
+            "/api/leads": {
+              post: {
+                requestBody: {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        properties: {
+                          company: { type: "string" },
+                          email: { format: "email", type: "string" },
+                        },
+                        required: ["email"],
+                        type: "object",
+                      },
+                    },
+                  },
+                },
+                responses: {
+                  "202": {
+                    content: {
+                      "application/json": {
+                        schema: {
+                          properties: {
+                            accepted: { type: "boolean" },
+                          },
+                          type: "object",
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+      }) as typeof fetch,
+      resolveAddresses: async () => ["93.184.216.34"],
+    },
+  );
+
+  assert.deepEqual(requests, [
+    { method: "GET", url: "https://example.test/openapi.json" },
+  ]);
+  assert.equal(outcome.intelligence.web?.apiSchemaAnalysis?.parsedDocumentCount, 1);
+  assert.equal(outcome.intelligence.web?.apiSchemaAnalysis?.endpointCount, 1);
+  const endpoint = outcome.intelligence.web?.apiSurface?.[0];
+  assert.equal(endpoint?.method, "POST");
+  assert.equal(endpoint?.urlTemplate, "https://example.test/api/leads");
+  assert.ok(
+    endpoint?.request.fields.some(
+      (field) => field.name === "email" && field.required,
+    ),
+  );
+  assert.ok(
+    endpoint?.response.fields.some(
+      (field) => field.name === "accepted",
+    ),
+  );
 });
 
 test("extracts only resolvable public JavaScript import specifiers", () => {

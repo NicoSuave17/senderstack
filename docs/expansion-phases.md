@@ -79,11 +79,17 @@ expansion is implemented and verified locally.
   URLs.
 - JavaScript analysis prioritizes entry assets, follows resolvable static and
   dynamic imports to depth two, and inspects at most 16 resources / 2 MB.
+- Structured public API discovery parses HTML forms, JavaScript request calls,
+  source-map source, and bounded public OpenAPI/Swagger JSON or YAML documents.
+  Reports retain methods, redacted request/response shapes, provenance,
+  confidence, first/last-seen dates, and first/third-party attribution.
 - The report and exports retain inspected pages, JavaScript URLs, bytes, import
   count, depth, source-map count, and explicit budget-truncation state.
 - Positive fixtures, hostname/token lookalike rejection, evidence-shape,
   dependency traversal, representative-page, and safety-budget tests cover the
   implemented rules.
+- API discovery never submits forms, replays requests, retains literal payload
+  values, or performs authenticated/introspective probing.
 - Add evaluation reporting for precision, ambiguous matches, and uncatalogued
   learning signals.
 

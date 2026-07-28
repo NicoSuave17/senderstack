@@ -50,6 +50,7 @@ test("exposes only dependency-ready reconnaissance stages", () => {
   assert.equal(afterFoundation.includes("foundation"), false);
   assert.equal(afterFoundation.includes("asn"), false);
   assert.equal(afterFoundation.includes("paths-1"), false);
+  assert.equal(afterFoundation.includes("api-schema"), false);
   assert.equal(afterFoundation.includes("cve"), false);
 
   const addressDiscovery = [
@@ -62,6 +63,13 @@ test("exposes only dependency-ready reconnaissance stages", () => {
     true,
   );
   assert.deepEqual(dependenciesForStage("asn"), addressDiscovery);
+  assert.deepEqual(dependenciesForStage("api-schema"), [
+    "foundation",
+    "web-deep",
+    "paths-1",
+    "paths-2",
+    "js-analysis",
+  ]);
   assert.equal(reconProgress(RECON_STAGE_IDS), 100);
 });
 

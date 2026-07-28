@@ -16,6 +16,8 @@ import {
 import { DnsClient, mapWithConcurrency, type DnsClientOptions } from "./dns";
 import {
   DNS_BRUTE_STAGE_IDS,
+  type ApiEndpointEvidence,
+  type ApiSchemaAnalysisSummary,
   type AsnRecord,
   type CertificateRecord,
   type DetectedTechnology,
@@ -35,6 +37,16 @@ import {
   type VulnerabilityRecord,
   type WhoisRecord,
 } from "./types";
+import {
+  apiEndpointUrls,
+  discoverApiSchemaUrls,
+  discoverApiSurfaceFromHtml,
+  discoverApiSurfaceFromJavaScript,
+  discoverApiSurfaceFromOpenApi,
+  discoverApiSurfaceFromSourceMap,
+  legacyApiSurface,
+  mergeApiSurface,
+} from "./api-discovery";
 import { DNS_BRUTE_LABELS } from "./wordlist";
 import {
   decodeBody,
@@ -44,6 +56,8 @@ import {
 import { analyzeWebsiteHtml } from "@/lib/web/scanner";
 
 const CT_RESOLUTION_LIMIT = 21;
+const MAX_API_SCHEMA_BYTES = 1_500_000;
+const MAX_API_SCHEMA_DOCUMENTS = 6;
 const DNS_BRUTE_STAGE_SIZE = 23;
 const MAX_CT_HOSTS = 1_000;
 const MAX_JS_BYTES = 500_000;
@@ -104,6 +118,7 @@ const PATHS = [
   "/api/docs",
   "/api/swagger.json",
   "/api/openapi.json",
+  "/api-docs",
   "/graphql",
   "/admin/",
   "/manage/",
@@ -118,6 +133,9 @@ const PATHS = [
   "/clientaccesspolicy.xml",
   "/humans.txt",
   "/swagger-ui/",
+  "/swagger.json",
+  "/swagger/v1/swagger.json",
+  "/v3/api-docs",
   "/openapi.json",
   "/robots.txt",
   "/sitemap.xml",
@@ -160,6 +178,7 @@ export async function runPublicIntelligenceStage(
   if (stage === "paths-1" || stage === "paths-2") {
     return runPathsStage(domain, stage, options);
   }
+  if (stage === "api-schema") return runApiSchemaStage(domain, options);
   if (stage === "js-analysis") return runJsStage(domain, options);
   if (stage === "wayback") return runWaybackStage(domain, options);
   if (stage === "packages") return runPackageStage(domain, options);
@@ -506,6 +525,7 @@ async function runWebDeepStage(
   const context = stageContext(options);
   const web = emptyWebProfile();
   const technologies: DetectedTechnology[] = [];
+  const observedAt = new Date().toISOString();
   let homepageUrl: string | null = null;
   let homepageLinks: string[] = [];
 
@@ -526,7 +546,17 @@ async function runWebDeepStage(
     web.scannedPages = [homepage.finalUrl];
     web.headers = securityHeaders(homepage.headers);
     web.scriptSources = extractAttributeUrls(html, "script", "src", homepage.finalUrl, 100);
-    web.apiEndpoints = extractApiEndpoints(html);
+    web.apiSurface = discoverApiSurfaceFromHtml(html, {
+      domain,
+      observedAt,
+      pageUrl: homepage.finalUrl,
+    });
+    web.apiEndpoints = apiEndpointUrls(web.apiSurface);
+    web.apiSchemaUrls = discoverApiSchemaUrls(
+      html,
+      homepage.finalUrl,
+      domain,
+    );
     web.analyticsIds = extractAnalyticsIds(html);
     web.hreflangs = extractHreflangs(html);
     web.metadata = extractMetadata(html);
@@ -659,10 +689,19 @@ async function runWebDeepStage(
             100,
           ),
         ]).slice(0, 300);
-        web.apiEndpoints = unique([
-          ...web.apiEndpoints,
-          ...extractApiEndpoints(html),
-        ]).slice(0, 250);
+        web.apiSurface = mergeApiSurface(
+          web.apiSurface ?? [],
+          discoverApiSurfaceFromHtml(html, {
+            domain,
+            observedAt,
+            pageUrl: page.finalUrl,
+          }),
+        ).slice(0, 250);
+        web.apiEndpoints = apiEndpointUrls(web.apiSurface);
+        web.apiSchemaUrls = unique([
+          ...(web.apiSchemaUrls ?? []),
+          ...discoverApiSchemaUrls(html, page.finalUrl, domain),
+        ]).slice(0, 24);
         web.analyticsIds = unique([
           ...web.analyticsIds,
           ...extractAnalyticsIds(html),
@@ -785,6 +824,105 @@ async function runPathsStage(
   );
 }
 
+async function runApiSchemaStage(
+  domain: string,
+  options: IntelligenceOptions,
+): Promise<IntelligenceStageOutcome> {
+  const context = stageContext(options);
+  const web = combinedWeb(options.priorStageResults);
+  const observedAt = new Date().toISOString();
+  const queue = unique([
+    ...(web.apiSchemaUrls ?? []),
+    ...web.paths
+      .filter((path) => isApiDocumentationPath(path.path))
+      .map((path) => `https://${domain}${path.path}`),
+  ]);
+  const queued = new Set(queue);
+  const attempted = new Set<string>();
+  const parsedDocumentUrls: string[] = [];
+  let schemaSurface: ApiEndpointEvidence[] = [];
+
+  while (
+    queue.length > 0 &&
+    attempted.size < MAX_API_SCHEMA_DOCUMENTS &&
+    context.remainingSubrequests() > 0
+  ) {
+    const candidate = queue.shift();
+    if (!candidate || attempted.has(candidate)) continue;
+    attempted.add(candidate);
+    try {
+      const result = await fetchResource(candidate, context, {
+        headers: {
+          accept:
+            "application/json,application/yaml,text/yaml,text/html;q=0.5,*/*;q=0.1",
+        },
+        maxBytes: MAX_API_SCHEMA_BYTES,
+      });
+      if (
+        result.statusCode < 200 ||
+        result.statusCode >= 300 ||
+        result.body.byteLength === 0
+      ) {
+        continue;
+      }
+      const body = decodeBody(result.body);
+      for (const discovered of discoverApiSchemaUrls(
+        body,
+        result.finalUrl,
+        domain,
+      )) {
+        if (queued.has(discovered)) continue;
+        queued.add(discovered);
+        queue.push(discovered);
+      }
+      const discoveredSurface = discoverApiSurfaceFromOpenApi(body, {
+        domain,
+        observedAt,
+        sourceUrl: result.finalUrl,
+      });
+      if (discoveredSurface.length > 0) {
+        parsedDocumentUrls.push(result.finalUrl);
+        schemaSurface = mergeApiSurface(
+          schemaSurface,
+          discoveredSurface,
+        ).slice(0, 250);
+      }
+    } catch (error) {
+      context.warnings.add(
+        `API schema ${candidate}: ${errorMessage(error)}`,
+      );
+    }
+  }
+
+  const apiSurface = mergeApiSurface(
+    web.apiSurface ??
+      legacyApiSurface(web.apiEndpoints, domain, observedAt),
+    schemaSurface,
+  ).slice(0, 250);
+  const apiSchemaAnalysis: ApiSchemaAnalysisSummary = {
+    attemptedDocumentCount: attempted.size,
+    discoveredDocumentCount: queued.size,
+    documentUrls: [...attempted],
+    endpointCount: schemaSurface.length,
+    parsedDocumentCount: unique(parsedDocumentUrls).length,
+    truncated: queue.length > 0,
+  };
+
+  return outcome(
+    context,
+    {
+      web: {
+        ...web,
+        apiEndpoints: apiEndpointUrls(apiSurface),
+        apiSchemaAnalysis,
+        apiSchemaUrls: [...queued].slice(0, 24),
+        apiSurface,
+      },
+    },
+    [],
+  );
+}
+
 async function runJsStage(
   domain: string,
   options: IntelligenceOptions,
@@ -792,7 +930,13 @@ async function runJsStage(
   const context = stageContext(options);
   const web = combinedWeb(options.priorStageResults);
   const technologies: DetectedTechnology[] = [];
-  const apiEndpoints = new Set(web.apiEndpoints);
+  const observedAt = new Date().toISOString();
+  const pageUrl = web.scannedPages?.[0] ?? `https://${domain}/`;
+  const apiSchemaUrls = new Set(web.apiSchemaUrls ?? []);
+  let apiSurface = mergeApiSurface(
+    web.apiSurface ??
+      legacyApiSurface(web.apiEndpoints, domain, observedAt),
+  );
   const analyticsIds = new Set(web.analyticsIds);
   const entryScripts = prioritizeScriptUrls(web.scriptSources, domain);
   const queue = entryScripts.map((url) => ({ depth: 0, url }));
@@ -842,7 +986,19 @@ async function runJsStage(
       maxDepthReached = Math.max(maxDepthReached, candidate.depth);
       scannedUrls.push(script.finalUrl);
       if (script.truncated) truncated = true;
-      for (const endpoint of extractApiEndpoints(body)) apiEndpoints.add(endpoint);
+      for (const schemaUrl of discoverApiSchemaUrls(body, pageUrl, domain)) {
+        apiSchemaUrls.add(schemaUrl);
+      }
+      apiSurface = mergeApiSurface(
+        apiSurface,
+        discoverApiSurfaceFromJavaScript(body, {
+          domain,
+          observedAt,
+          pageUrl,
+          sourceType: "javascript",
+          sourceUrl: script.finalUrl,
+        }),
+      ).slice(0, 250);
       for (const id of extractAnalyticsIds(body)) analyticsIds.add(id);
       technologies.push(...analyzeJsBody(script.finalUrl, body));
 
@@ -873,7 +1029,24 @@ async function runJsStage(
             maxBytes: MAX_JS_BYTES,
           });
           if (map.statusCode === 200 && map.body.byteLength > 0) {
+            const mapBody = decodeBody(map.body);
             sourceMapCount += 1;
+            for (const schemaUrl of discoverApiSchemaUrls(
+              mapBody,
+              pageUrl,
+              domain,
+            )) {
+              apiSchemaUrls.add(schemaUrl);
+            }
+            apiSurface = mergeApiSurface(
+              apiSurface,
+              discoverApiSurfaceFromSourceMap(mapBody, {
+                domain,
+                observedAt,
+                pageUrl,
+                sourceMapUrl: map.finalUrl,
+              }),
+            ).slice(0, 250);
             technologies.push(
               securityFinding(
                 `source-map-${slug(new URL(mapUrl).pathname)}`,
@@ -934,7 +1107,9 @@ async function runJsStage(
       web: {
         ...web,
         analyticsIds: [...analyticsIds].slice(0, 100),
-        apiEndpoints: [...apiEndpoints].slice(0, 250),
+        apiEndpoints: apiEndpointUrls(apiSurface),
+        apiSchemaUrls: [...apiSchemaUrls].slice(0, 24),
+        apiSurface,
         jsAnalysis,
       },
     },
@@ -1910,6 +2085,9 @@ function emptyWebProfile(): PublicWebProfile {
   return {
     analyticsIds: [],
     apiEndpoints: [],
+    apiSchemaAnalysis: null,
+    apiSchemaUrls: [],
+    apiSurface: [],
     cookieNames: [],
     faviconHash: null,
     headers: {},
@@ -1934,6 +2112,11 @@ export function combinedWeb(
   for (const web of profiles) {
     merged.analyticsIds.push(...web.analyticsIds);
     merged.apiEndpoints.push(...web.apiEndpoints);
+    merged.apiSchemaUrls?.push(...(web.apiSchemaUrls ?? []));
+    merged.apiSurface = mergeApiSurface(
+      merged.apiSurface ?? [],
+      web.apiSurface ?? [],
+    );
     merged.cookieNames.push(...web.cookieNames);
     merged.faviconHash ??= web.faviconHash;
     Object.assign(merged.headers, web.headers);
@@ -1944,10 +2127,18 @@ export function combinedWeb(
     merged.scannedPages?.push(...(web.scannedPages ?? []));
     merged.scriptSources.push(...web.scriptSources);
     merged.sitemapUrls.push(...web.sitemapUrls);
+    if (web.apiSchemaAnalysis) {
+      merged.apiSchemaAnalysis = web.apiSchemaAnalysis;
+    }
     if (web.jsAnalysis) merged.jsAnalysis = web.jsAnalysis;
   }
   merged.analyticsIds = unique(merged.analyticsIds);
-  merged.apiEndpoints = unique(merged.apiEndpoints);
+  merged.apiEndpoints = unique([
+    ...merged.apiEndpoints,
+    ...apiEndpointUrls(merged.apiSurface ?? []),
+  ]);
+  merged.apiSchemaUrls = unique(merged.apiSchemaUrls ?? []);
+  merged.apiSurface = mergeApiSurface(merged.apiSurface ?? []).slice(0, 250);
   merged.cookieNames = unique(merged.cookieNames);
   merged.hreflangs = unique(merged.hreflangs);
   merged.paths = dedupeBy(merged.paths, (item) => item.path);
@@ -1994,6 +2185,10 @@ function isSensitivePath(path: string): boolean {
   return /(?:admin|backup|config|internal|private|secret|stage|test|dev|actuator|swagger|graphql|\.git|\.env|dump|db\.sql)/i.test(
     path,
   );
+}
+
+function isApiDocumentationPath(path: string): boolean {
+  return /(?:openapi|swagger|api-docs|\/api\/docs)(?:[./-]|$)/i.test(path);
 }
 
 export function selectRepresentativePageUrls(
@@ -2152,17 +2347,6 @@ function extractAttributeUrls(
     if (urls.length >= limit) break;
   }
   return unique(urls);
-}
-
-function extractApiEndpoints(value: string): string[] {
-  const endpoints = new Set<string>();
-  for (const match of value.matchAll(
-    /(?:https:\/\/[a-z0-9.-]+(?::\d+)?\/(?:api|graphql|v\d+)\/?[a-z0-9_?&=./-]*|\/(?:api|graphql|v\d+)\/[a-z0-9_?&=./-]+)/gi,
-  )) {
-    endpoints.add(match[0].slice(0, 500));
-    if (endpoints.size >= 250) break;
-  }
-  return [...endpoints];
 }
 
 function prioritizeScriptUrls(values: string[], domain: string): string[] {

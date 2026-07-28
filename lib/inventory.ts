@@ -252,6 +252,13 @@ export async function saveReconResult(
     )
     .bind(domainId)
     .first<{ id: string; result_json: string }>();
+  const previousResult = parseJson<ReconResult | null>(
+    previousCheck?.result_json ?? null,
+    null,
+  );
+  if (successfulLookup) {
+    refreshApiSurfaceHistory(resolution, previousResult, now);
+  }
   const scanOwner = scanId
     ? await d1
         .prepare("SELECT user_id FROM recon_scans WHERE id = ?1")
@@ -259,7 +266,7 @@ export async function saveReconResult(
         .first<{ user_id: string | null }>()
     : null;
   resolution.changes = detectChanges(
-    parseJson<ReconResult | null>(previousCheck?.result_json ?? null, null),
+    previousResult,
     resolution,
   );
   const resultJson = JSON.stringify(resolution);
@@ -782,6 +789,32 @@ function refreshTechnologyHistory(
       Number(right.active) - Number(left.active) ||
       right.lastSeen.localeCompare(left.lastSeen),
   );
+}
+
+function refreshApiSurfaceHistory(
+  resolution: ReconResult,
+  previousResult: ReconResult | null,
+  observedAt: number,
+): void {
+  const current = resolution.publicIntelligence.web.apiSurface;
+  if (!current) return;
+  const observedAtIso = new Date(observedAt).toISOString();
+  const previous = previousResult?.publicIntelligence.web.apiSurface ?? [];
+  for (const endpoint of current) {
+    const earlier = previous.find(
+      (candidate) =>
+        candidate.urlTemplate === endpoint.urlTemplate &&
+        candidate.protocol === endpoint.protocol &&
+        (candidate.method === endpoint.method ||
+          candidate.method === null ||
+          endpoint.method === null),
+    );
+    endpoint.firstSeenAt =
+      earlier && earlier.firstSeenAt < endpoint.firstSeenAt
+        ? earlier.firstSeenAt
+        : endpoint.firstSeenAt;
+    endpoint.lastSeenAt = observedAtIso;
+  }
 }
 
 async function stableDomainId(domain: string): Promise<string> {

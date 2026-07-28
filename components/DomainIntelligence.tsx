@@ -12,6 +12,7 @@ import type {
   InventoryTool,
 } from "@/lib/inventory";
 import type {
+  ApiEndpointEvidence,
   DnsQueryResult,
   DiscoveredHost,
   Grade,
@@ -147,13 +148,15 @@ export function DomainIntelligence({
     [domain.tools],
   );
   const web = current?.publicIntelligence.web;
+  const apiSurfaceCount =
+    web?.apiSurface?.length ?? web?.apiEndpoints.length ?? 0;
   const exposedCount =
     (web?.paths.length ?? 0) +
     (current?.publicIntelligence.vulnerabilities.length ?? 0) +
     (current?.publicIntelligence.subdomains.filter((host) => host.sensitive)
       .length ?? 0);
   const websiteCount = current
-    ? (web?.apiEndpoints.length ?? 0) +
+    ? apiSurfaceCount +
       (web?.cookieNames.length ?? 0) +
       (web?.scriptSources.length ?? 0) +
       current.publicIntelligence.historicalUrls.length
@@ -1384,8 +1387,12 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
               </article>
               <article>
                 <span>API surfaces</span>
-                <strong>{web.apiEndpoints.length}</strong>
-                <small>Endpoint-like URLs found in public content</small>
+                <strong>
+                  {web.apiSurface?.length ?? web.apiEndpoints.length}
+                </strong>
+                <small>
+                  Public client-side endpoints with retained evidence
+                </small>
               </article>
               <article>
                 <span>Third-party script hosts</span>
@@ -1478,9 +1485,50 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
                 />
               </DataDisclosure>
             ) : null}
-            <DataDisclosure count={web.apiEndpoints.length} label="API endpoints">
-              <StringList values={web.apiEndpoints} />
+            <DataDisclosure
+              count={web.apiSurface?.length ?? web.apiEndpoints.length}
+              label="Public API surface"
+            >
+              <ApiSurfaceList
+                endpoints={web.apiSurface ?? []}
+                legacyUrls={web.apiEndpoints}
+              />
             </DataDisclosure>
+            {web.apiSchemaAnalysis ? (
+              <DataDisclosure
+                count={web.apiSchemaAnalysis.discoveredDocumentCount}
+                label="API documentation coverage"
+              >
+                <dl className="detail-grid">
+                  <Detail
+                    label="Documents attempted"
+                    value={String(
+                      web.apiSchemaAnalysis.attemptedDocumentCount,
+                    )}
+                  />
+                  <Detail
+                    label="Schemas parsed"
+                    value={String(web.apiSchemaAnalysis.parsedDocumentCount)}
+                  />
+                  <Detail
+                    label="Declared operations"
+                    value={String(web.apiSchemaAnalysis.endpointCount)}
+                  />
+                  <Detail
+                    label="Coverage status"
+                    value={
+                      web.apiSchemaAnalysis.truncated
+                        ? "Safety limit reached"
+                        : "Completed"
+                    }
+                  />
+                </dl>
+                <StringList
+                  empty="No public API document URL was retained."
+                  values={web.apiSchemaAnalysis.documentUrls}
+                />
+              </DataDisclosure>
+            ) : null}
             <DataDisclosure count={scriptHosts.length} label="Script host summary">
               {scriptHosts.length > 0 ? (
                 <div className="finding-list compact-finding-list">
@@ -2059,6 +2107,182 @@ function ToolList({
           </DataDisclosure>
         </article>
       ))}
+    </div>
+  );
+}
+
+function ApiSurfaceList({
+  endpoints,
+  legacyUrls,
+}: {
+  endpoints: ApiEndpointEvidence[];
+  legacyUrls: string[];
+}) {
+  const [activeEndpoint, setActiveEndpoint] = useState<string | null>(null);
+  if (endpoints.length === 0) {
+    return (
+      <>
+        <StringList
+          empty="No public client-side API endpoint was retained."
+          values={legacyUrls}
+        />
+        {legacyUrls.length > 0 ? (
+          <p className="panel-note">
+            This saved scan predates structured API evidence. Recheck the
+            domain to collect methods, payload shapes, source locations, and
+            redacted schema details.
+          </p>
+        ) : null}
+      </>
+    );
+  }
+
+  return (
+    <div className="api-surface-list">
+      <p className="panel-note">
+        This inventory contains public client-side evidence only. Request
+        values, credentials, cookies, and examples are never retained.
+      </p>
+      {endpoints.map((endpoint, index) => {
+        const key =
+          `${endpoint.method ?? "UNKNOWN"}:${endpoint.protocol}:` +
+          `${endpoint.urlTemplate}:${index}`;
+        const expanded = activeEndpoint === key;
+        return (
+          <article className="api-endpoint-card" key={key}>
+            <button
+              aria-expanded={expanded}
+              className="api-endpoint-trigger"
+              onClick={() => setActiveEndpoint(expanded ? null : key)}
+              type="button"
+            >
+              <span className="api-endpoint-identity">
+                <span className="api-method">
+                  {endpoint.method ?? endpoint.protocol.toUpperCase()}
+                </span>
+                <code>{endpoint.urlTemplate}</code>
+              </span>
+              <span className="api-endpoint-pills">
+                <span className="source-pill">
+                  {endpoint.firstParty ? "first party" : "third party"}
+                </span>
+                <span className="source-pill">{endpoint.confidence}</span>
+                <span aria-hidden="true" className="api-endpoint-toggle">
+                  {expanded ? "−" : "+"}
+                </span>
+              </span>
+            </button>
+            {expanded ? (
+              <div className="api-endpoint-details">
+                <dl className="detail-grid">
+                  <Detail label="Protocol" value={endpoint.protocol} />
+                  <Detail
+                    label="Host"
+                    value={endpoint.host ?? "Relative or unavailable"}
+                  />
+                  <Detail
+                    label="First seen"
+                    value={formatTimestamp(endpoint.firstSeenAt)}
+                  />
+                  <Detail
+                    label="Last checked"
+                    value={formatTimestamp(endpoint.lastSeenAt)}
+                  />
+                </dl>
+                <ApiShape
+                  contentTypes={endpoint.request.contentTypes}
+                  empty="No static request payload shape was exposed."
+                  fields={endpoint.request.fields}
+                  headerNames={endpoint.request.headerNames}
+                  label="Request shape"
+                  statusCodes={[]}
+                />
+                <ApiShape
+                  contentTypes={endpoint.response.contentTypes}
+                  empty="No public response schema was exposed."
+                  fields={endpoint.response.fields}
+                  headerNames={[]}
+                  label="Response shape"
+                  statusCodes={endpoint.response.statusCodes}
+                />
+                {endpoint.authHints.length > 0 ? (
+                  <div className="api-shape">
+                    <strong>Authentication hints</strong>
+                    <StringList values={endpoint.authHints} />
+                  </div>
+                ) : null}
+                <div className="api-shape">
+                  <strong>Evidence</strong>
+                  <ul className="plain-list">
+                    {endpoint.sources.map((source) => (
+                      <li
+                        key={
+                          `${source.sourceType}:${source.sourceUrl}:` +
+                          `${source.lineNumber ?? "none"}:${source.detail}`
+                        }
+                      >
+                        <span className="source-pill">
+                          {source.sourceType}
+                        </span>{" "}
+                        {source.detail}
+                        <small>
+                          <code>{source.sourceUrl}</code>
+                          {source.lineNumber
+                            ? ` · line ${source.lineNumber}`
+                            : ""}
+                        </small>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            ) : null}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function ApiShape({
+  contentTypes,
+  empty,
+  fields,
+  headerNames,
+  label,
+  statusCodes,
+}: {
+  contentTypes: string[];
+  empty: string;
+  fields: ApiEndpointEvidence["request"]["fields"];
+  headerNames: string[];
+  label: string;
+  statusCodes: string[];
+}) {
+  const values = [
+    ...contentTypes.map((value) => `content-type · ${value}`),
+    ...headerNames.map((value) => `header · ${value}`),
+    ...statusCodes.map((value) => `status · ${value}`),
+    ...fields.map(
+      (field) =>
+        `${field.location} · ${field.name} · ${field.type}` +
+        (field.required === true ? " · required" : ""),
+    ),
+  ];
+  return (
+    <div className="api-shape">
+      <strong>{label}</strong>
+      {values.length > 0 ? (
+        <ul className="api-field-list">
+          {values.map((value) => (
+            <li key={value}>
+              <code>{value}</code>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>{empty}</p>
+      )}
     </div>
   );
 }

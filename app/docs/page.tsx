@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 
 export const metadata: Metadata = {
   description:
-    "SenderStack REST API, OpenAPI schema, domain and email lookup orchestration, authentication, and agent integration guide.",
+    "SenderStack REST API, OpenAPI domain scanning, local GHunt email lookup, authentication, and agent integration guide.",
   title: "API documentation",
 };
 
@@ -11,11 +11,6 @@ const CURL_CREATE = `curl -X POST "$SENDERSTACK_URL/api/v1/scans" \\
   -H "Authorization: Bearer $SENDERSTACK_API_KEY" \\
   -H "Content-Type: application/json" \\
   -d '{"domain":"example.com"}'`;
-
-const CURL_EMAIL = `curl -X POST "$SENDERSTACK_URL/api/v1/email-lookups" \\
-  -H "Authorization: Bearer $SENDERSTACK_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"email":"security@example.com"}'`;
 
 const TYPESCRIPT_HISTORY = `const response = await fetch(
   \`\${baseUrl}/api/v1/history?domain=example.com\`,
@@ -81,11 +76,12 @@ export default function ApiDocsPage() {
               <span className="eyebrow-dot" aria-hidden="true" />
               SenderStack API · 2026-07-27
             </p>
-            <h1>Public domain and email intelligence for software and agents.</h1>
+            <h1>Public domain intelligence plus local GHunt email lookup.</h1>
             <p>
               Start evidence-backed scans, follow their dependency-aware
-              progress, run public email exposure lookups, and query historical
-              DNS, subdomain, analytics, technology, and change records.
+              progress, query historical DNS and technology records, and use
+              GHunt for email lookups without sending Google credentials to
+              SenderStack.
             </p>
             <div>
               <a href="/account">Generate an API key</a>
@@ -104,24 +100,23 @@ export default function ApiDocsPage() {
               domain scan.
             </p>
             <CodeBlock value={CURL_CREATE} />
-            <h3>Look up public email exposure</h3>
+            <h3>Email lookup is GHunt-only</h3>
             <p>
-              The full address is sent to the public lookup sources named in
-              the result coverage, including HIBP when that stage runs.
-              Gravatar receives only the MD5 hash computed locally. SenderStack
-              does not send an email or authenticate to the target account.
+              Email lookup is intentionally not part of the public REST API.
+              It requires the user&apos;s authenticated local GHunt bridge, so
+              the request runs from the browser on that user&apos;s device.
+              Use the Email lookup tab in SenderStack after connecting GHunt.
             </p>
-            <CodeBlock value={CURL_EMAIL} />
           </section>
 
           <section className="docs-section" id="ghunt-bridge">
-            <p className="section-kicker">Optional Google profile bridge</p>
+            <p className="section-kicker">Only email lookup provider</p>
             <h2>Use GHunt with your own Google account</h2>
             <p>
-              SenderStack can read Google-profile evidence through a local
-              GHunt bridge. Your Google login stays on your machine. The app
-              only receives the normalized profile response from the bridge
-              after your browser passes it back to SenderStack.
+              Every SenderStack email lookup runs through this local GHunt
+              bridge. Your Google login stays on your machine. The app receives
+              only the normalized public Google result after your browser
+              passes it back to SenderStack.
             </p>
             <CodeBlock value={GHUNT_SETUP} />
             <p>
@@ -130,8 +125,9 @@ export default function ApiDocsPage() {
               download a compatible Python 3.11 environment automatically.
             </p>
             <p>
-              Save the bridge details in your account settings, then SenderStack
-              will use them automatically during the email-profile stage:
+              Save the bridge details in your account settings. SenderStack
+              will verify that GHunt is installed and authenticated before it
+              allows an email lookup:
             </p>
             <CodeBlock value={GHUNT_WIRING} />
             <p className="docs-source-note">
@@ -203,21 +199,6 @@ export default function ApiDocsPage() {
                 path="/api/v1/history"
                 text="Query first-party historical intelligence and saved changes."
               />
-              <Endpoint
-                method="POST"
-                path="/api/v1/email-lookups"
-                text="Create an account-owned email exposure lookup."
-              />
-              <Endpoint
-                method="GET"
-                path="/api/v1/email-lookups/{scanId}"
-                text="Read lookup progress, coverage, and the completed result."
-              />
-              <Endpoint
-                method="POST"
-                path="/api/v1/email-lookups/{scanId}/stages/{stage}"
-                text="Run one dependency-ready email lookup stage."
-              />
             </div>
             <CodeBlock value={TYPESCRIPT_HISTORY} />
           </section>
@@ -255,9 +236,10 @@ export default function ApiDocsPage() {
             <p>
               The OpenAPI document can generate conventional clients. The
               included local MCP adapter drives SenderStack&apos;s staged API
-              and presents domain scans, email lookups, saved scan reads, and
-              history queries as agent tools while keeping the API key in an
-              environment variable.
+              and presents domain scans, saved scan reads, and history queries
+              as agent tools while keeping the API key in an environment
+              variable. GHunt email lookup stays in the browser because its
+              authenticated bridge is local to the user&apos;s device.
             </p>
             <CodeBlock
               value={`export SENDERSTACK_API_KEY="ssk_live_…"\nexport SENDERSTACK_URL="https://your-senderstack-host"\nnode integrations/mcp/server.mjs`}

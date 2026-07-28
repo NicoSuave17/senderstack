@@ -1,5 +1,4 @@
 import { RECON_STAGE_IDS } from "@/lib/recon/types";
-import { EMAIL_RECON_STAGE_IDS } from "@/lib/email-recon/types";
 
 export function senderStackOpenApi(origin: string) {
   return {
@@ -14,11 +13,6 @@ export function senderStackOpenApi(origin: string) {
     security: [{ bearerAuth: [] }],
     tags: [
       { name: "Scans", description: "Create and advance domain scans." },
-      {
-        name: "Email lookups",
-        description:
-          "Create and advance account-owned public email exposure lookups.",
-      },
       {
         name: "History",
         description: "Query accumulated DNS, subdomain, analytics, and technology history.",
@@ -44,7 +38,7 @@ export function senderStackOpenApi(origin: string) {
                     domain: {
                       type: "string",
                       description:
-                        "A public domain or URL. Email addresses are rejected; use /api/v1/email-lookups.",
+                        "A public domain or URL. Email addresses are rejected because GHunt email lookups require the user's authenticated local bridge in the SenderStack web app.",
                       examples: ["example.com"],
                     },
                   },
@@ -107,108 +101,6 @@ export function senderStackOpenApi(origin: string) {
           responses: {
             "200": {
               description: "Stage completed.",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ScanEnvelope" },
-                },
-              },
-            },
-            "400": { $ref: "#/components/responses/BadRequest" },
-            "401": { $ref: "#/components/responses/Unauthorized" },
-            "404": { $ref: "#/components/responses/NotFound" },
-            "409": {
-              description: "The requested stage is waiting for dependencies.",
-            },
-            "429": { $ref: "#/components/responses/RateLimited" },
-          },
-        },
-      },
-      "/api/v1/email-lookups": {
-        post: {
-          operationId: "createEmailLookup",
-          summary: "Create an email exposure lookup",
-          description:
-            "Creates an account-owned lookup and completes validation. The complete email address is sent to HIBP and configured exact-address lookup sources; Gravatar receives only the MD5 hash computed locally. No message is sent to the inbox.",
-          tags: ["Email lookups"],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  additionalProperties: false,
-                  required: ["email"],
-                  properties: {
-                    email: {
-                      type: "string",
-                      format: "email",
-                      examples: ["security@example.com"],
-                    },
-                  },
-                },
-              },
-            },
-          },
-          responses: {
-            "202": {
-              description:
-                "Lookup accepted and email validation stage completed.",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ScanEnvelope" },
-                },
-              },
-            },
-            "400": { $ref: "#/components/responses/BadRequest" },
-            "401": { $ref: "#/components/responses/Unauthorized" },
-            "429": { $ref: "#/components/responses/RateLimited" },
-          },
-        },
-      },
-      "/api/v1/email-lookups/{scanId}": {
-        get: {
-          operationId: "getEmailLookup",
-          summary: "Get email lookup status or result",
-          tags: ["Email lookups"],
-          parameters: [{ $ref: "#/components/parameters/ScanId" }],
-          responses: {
-            "200": {
-              description:
-                "Current lookup state, itemized coverage, and result when complete.",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ScanEnvelope" },
-                },
-              },
-            },
-            "401": { $ref: "#/components/responses/Unauthorized" },
-            "404": { $ref: "#/components/responses/NotFound" },
-            "429": { $ref: "#/components/responses/RateLimited" },
-          },
-        },
-      },
-      "/api/v1/email-lookups/{scanId}/stages/{stage}": {
-        post: {
-          operationId: "runEmailLookupStage",
-          summary: "Run one ready email lookup stage",
-          description:
-            "Run stages returned in readyStages. Independent ready stages may be called concurrently.",
-          tags: ["Email lookups"],
-          parameters: [
-            { $ref: "#/components/parameters/ScanId" },
-            {
-              in: "path",
-              name: "stage",
-              required: true,
-              schema: {
-                type: "string",
-                enum: [...EMAIL_RECON_STAGE_IDS],
-              },
-            },
-          ],
-          responses: {
-            "200": {
-              description: "Email lookup stage completed.",
               content: {
                 "application/json": {
                   schema: { $ref: "#/components/schemas/ScanEnvelope" },

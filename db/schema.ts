@@ -485,125 +485,39 @@ export const techDetections = sqliteTable(
   ],
 );
 
-export const emailLookups = sqliteTable(
-  "email_lookups",
+export const ghuntEmailLookups = sqliteTable(
+  "ghunt_email_lookups",
   {
     id: text("id").primaryKey(),
     email: text("email").notNull(),
-    emailDomain: text("email_domain").notNull(),
-    providerType: text("provider_type").notNull(),
-    status: text("status").notNull().default("running"),
-    resultJson: text("result_json"),
-    startedAt: integer("started_at").notNull(),
-    updatedAt: integer("updated_at").notNull(),
-    completedAt: integer("completed_at"),
-    userId: text("user_id"),
-    apiKeyId: text("api_key_id"),
-    requestedVia: text("requested_via").notNull().default("web"),
-  },
-  (table) => [
-    index("email_lookups_email_updated_idx").on(table.email, table.updatedAt),
-    index("email_lookups_updated_idx").on(table.updatedAt),
-  ],
-);
-
-export const emailLookupStages = sqliteTable(
-  "email_lookup_stages",
-  {
-    emailLookupId: text("email_lookup_id")
-      .notNull()
-      .references(() => emailLookups.id, { onDelete: "cascade" }),
-    stage: text("stage").notNull(),
+    status: text("status").notNull(),
     resultJson: text("result_json").notNull(),
-    durationMs: integer("duration_ms").notNull().default(0),
-    completedAt: integer("completed_at").notNull(),
+    userId: text("user_id"),
+    checkedAt: integer("checked_at").notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.emailLookupId, table.stage] }),
-    index("email_lookup_stages_lookup_completed_idx").on(
-      table.emailLookupId,
-      table.completedAt,
-    ),
-  ],
-);
-
-export const emailBreachRecords = sqliteTable(
-  "email_breach_records",
-  {
-    id: text("id").primaryKey(),
-    emailLookupId: text("email_lookup_id")
-      .notNull()
-      .references(() => emailLookups.id, { onDelete: "cascade" }),
-    breachName: text("breach_name").notNull(),
-    breachDate: text("breach_date"),
-    dataClassesJson: text("data_classes_json").notNull().default("[]"),
-    source: text("source").notNull(),
-    description: text("description"),
-    verified: integer("verified", { mode: "boolean" }).notNull().default(false),
-    firstSeen: integer("first_seen").notNull(),
-    lastSeen: integer("last_seen").notNull(),
-  },
-  (table) => [
-    uniqueIndex("email_breach_unique").on(
-      table.emailLookupId,
-      table.breachName,
-      table.source,
-    ),
-    index("email_breach_lookup_idx").on(table.emailLookupId),
-  ],
-);
-
-export const emailAccountEnum = sqliteTable(
-  "email_account_enum",
-  {
-    id: text("id").primaryKey(),
-    email: text("email").notNull(),
-    serviceName: text("service_name").notNull(),
-    serviceDomain: text("service_domain").notNull(),
-    exists: integer("account_exists", { mode: "boolean" }).notNull(),
-    detectionMethod: text("detection_method").notNull(),
-    evidenceJson: text("evidence_json").notNull(),
-    partiallyObfuscatedRecoveryEmail: text("recovery_email"),
-    partiallyObfuscatedRecoveryPhone: text("recovery_phone"),
-    firstSeen: integer("first_seen").notNull(),
-    lastSeen: integer("last_seen").notNull(),
-    ttlExpires: integer("ttl_expires").notNull(),
-  },
-  (table) => [
-    uniqueIndex("email_account_enum_unique").on(
+    index("ghunt_email_lookups_email_checked_idx").on(
       table.email,
-      table.serviceDomain,
+      table.checkedAt,
     ),
-    index("email_account_enum_email_idx").on(table.email),
-    index("email_account_enum_ttl_idx").on(table.ttlExpires),
+    index("ghunt_email_lookups_user_checked_idx").on(
+      table.userId,
+      table.checkedAt,
+    ),
   ],
 );
 
-export const emailGoogleProfiles = sqliteTable(
-  "email_google_profiles",
+export const ghuntEmailProfiles = sqliteTable(
+  "ghunt_email_profiles",
   {
-    id: text("id").primaryKey(),
-    email: text("email").notNull(),
+    email: text("email").primaryKey(),
     gaiaId: text("gaia_id"),
-    displayName: text("display_name"),
-    profilePhotoUrl: text("profile_photo_url"),
-    accountType: text("account_type").notNull(),
-    workspaceDomain: text("workspace_domain"),
-    servicesActivatedJson: text("services_json").notNull().default("[]"),
-    youtubeChannelUrl: text("youtube_channel_url"),
-    mapsReviewsPublic: integer("maps_reviews_public", { mode: "boolean" }),
-    mapsReviewsCount: integer("maps_reviews_count"),
-    calendarPublic: integer("calendar_public", { mode: "boolean" }),
-    calendarExposureLevel: text("calendar_exposure_level"),
-    lastProfileEdit: text("last_profile_edit"),
-    otherUsernamesJson: text("other_usernames_json").notNull().default("[]"),
+    profileJson: text("profile_json").notNull(),
     firstSeen: integer("first_seen").notNull(),
     lastSeen: integer("last_seen").notNull(),
-    ttlExpires: integer("ttl_expires").notNull(),
   },
   (table) => [
-    uniqueIndex("email_google_profiles_email_unique").on(table.email),
-    index("email_google_profiles_gaia_idx").on(table.gaiaId),
-    index("email_google_profiles_ttl_idx").on(table.ttlExpires),
+    index("ghunt_email_profiles_gaia_idx").on(table.gaiaId),
+    index("ghunt_email_profiles_last_seen_idx").on(table.lastSeen),
   ],
 );

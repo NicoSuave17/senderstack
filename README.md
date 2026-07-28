@@ -64,11 +64,11 @@ status, severity, confidence, source, query, meaning, first-seen, last-seen,
 checked-at, and raw metadata columns. The inventory toolbar also exports every
 saved domain as one complete JSON file.
 
-Email exposure lookups have their own saved-report view, source-by-source
-coverage, breach and paste detail, first/last checked dates, and complete
-JSON/CSV exports. Before a lookup runs, SenderStack discloses that the full
-address is sent to the named public lookup sources. It never sends a message to
-the address.
+Email lookup is GHunt-only. It requires the user&apos;s authenticated local GHunt
+bridge and returns a dated Google identity report with Gaia ID, account type,
+activated services, Maps contribution counts, Calendar exposure, Play Games
+evidence, and complete GHunt-only JSON/CSV exports. Google credentials never
+leave the user&apos;s device.
 
 ## Local development
 
@@ -81,8 +81,8 @@ Open `http://localhost:3000`. The local Cloudflare runtime creates a
 project-local D1 database from the `DB` binding in `.openai/hosting.json`.
 Scanning remains available without authentication on localhost. GitHub sign-in
 is optional locally and required before a public production release.
-Optional Google-profile enrichment through a local GHunt bridge is documented
-in [`docs/ghunt-cli.md`](docs/ghunt-cli.md) and paired from the account page.
+The required local GHunt bridge for email lookup is documented in
+[`docs/ghunt-cli.md`](docs/ghunt-cli.md) and paired from the account page.
 
 ## Verification
 
@@ -136,10 +136,10 @@ curl -X POST "$SENDERSTACK_URL/api/v1/scans" \
 ```
 
 The domain-scan endpoint accepts a public domain or URL. It rejects an email
-address instead of silently scanning only the part after `@`; email addresses
-belong in `POST /api/v1/email-lookups`. The browser's combined entry form
-detects a plain email address and hands it to the Email lookup workflow
-automatically.
+address instead of silently scanning only the part after `@`. Email lookup is
+available only in the web app because GHunt must run through the user&apos;s
+authenticated local bridge. The browser&apos;s combined entry form detects a plain
+email address and hands it to that GHunt workflow automatically.
 
 Run the returned `readyStages` with up to four concurrent calls, then read the
 result:
@@ -150,18 +150,11 @@ GET  /api/v1/scans/{scanId}
 ```
 
 `GET /api/v1/history` queries the first-party domain, hostname, analytics-ID,
-technology, and saved change indexes. Email lookup clients use the same staged
-pattern:
-
-```text
-POST /api/v1/email-lookups
-POST /api/v1/email-lookups/{scanId}/stages/{stage}
-GET  /api/v1/email-lookups/{scanId}
-```
+technology, and saved change indexes.
 
 The included stdio MCP adapter at `integrations/mcp/server.mjs` exposes
-`scan_domain`, `get_scan`, `lookup_email`, and `query_history` to Claude Code
-and Codex.
+`scan_domain`, `get_scan`, and `query_history` to Claude Code and Codex. GHunt
+email lookup remains device-local in the browser.
 
 The browser routes remain anonymous only on localhost. In production, GitHub
 sessions are required and inventory is filtered through `user_domains`.
@@ -174,9 +167,8 @@ Learning-queue review additionally requires a GitHub login listed in
 - `checks`, `domain_changes`: immutable scan history and comparisons.
 - `recon_scans`, `recon_scan_stages`: attributed scans and normalized,
   concurrency-safe stage state.
-- `email_lookups`, `email_lookup_stages`, `email_breach_records`,
-  `email_account_enum`, `email_google_profiles`: account-owned email lookup
-  sessions, normalized findings, and dated saved reports.
+- `ghunt_email_lookups`, `ghunt_email_profiles`: GHunt-only lookup history,
+  normalized public Google profile evidence, and first/last-seen dates.
 - `users`, `oauth_login_attempts`, `user_sessions`: GitHub identities, PKCE
   login attempts, and revocable hashed sessions.
 - `api_keys`, `api_usage_daily`, `api_rate_windows`: hashed API credentials and
@@ -194,11 +186,8 @@ Runtime initialization is defensive and Drizzle migrations are stored under
 ## Cost and source policy
 
 No paid enrichment or third-party data API keys are needed. GitHub OAuth client
-credentials are required only to enable developer accounts. Email breach
-coverage uses the public HIBP web lookup on a best-effort basis and labels the
-stage unavailable if the source rejects or rate-limits the request. Optional
-IntelX, account-enumeration, and Google-profile backends remain disabled unless
-explicitly configured; their absence cannot be reported as a clean result.
+credentials are required only to enable developer accounts. Email lookup uses
+the user-authenticated local GHunt installation and no other email source.
 Paid-source integrations such as Shodan, SecurityTrails, DomainTools, WhoisXML,
 BuiltWith, and commercial passive DNS are intentionally absent. See
 [`docs/detection-coverage.md`](docs/detection-coverage.md) for claim strengths,

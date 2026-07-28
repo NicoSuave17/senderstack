@@ -32,14 +32,14 @@ export async function generateMetadata(): Promise<Metadata> {
       template: "%s · SenderStack",
     },
     description:
-      "Build dated, evidence-backed domain and email exposure reports from free public records, with explicit source coverage and complete exports.",
+      "Build dated, evidence-backed domain reports and GHunt-derived public Google identity reports with complete exports.",
     icons: {
       icon: "/favicon.svg",
       shortcut: "/favicon.svg",
     },
     openGraph: {
       description:
-        "Map public infrastructure, software, security posture, email exposure, and history with clear evidence and source coverage.",
+        "Map public infrastructure, software, security posture, history, and GHunt-derived Google identity evidence.",
       images: [
         {
           alt: "SenderStack maps domain and email evidence with clear source coverage.",
@@ -54,7 +54,7 @@ export async function generateMetadata(): Promise<Metadata> {
     twitter: {
       card: "summary_large_image",
       description:
-        "Map public infrastructure, software, security posture, email exposure, and history with clear evidence and source coverage.",
+        "Map public infrastructure, software, security posture, history, and GHunt-derived Google identity evidence.",
       images: [socialImage],
       title: "SenderStack — Public evidence. Clear coverage.",
     },

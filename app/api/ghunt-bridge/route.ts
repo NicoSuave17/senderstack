@@ -14,10 +14,20 @@ export async function GET(request: Request): Promise<Response> {
     const bridgeUrl = normalizeGhuntBridgeUrl(
       requestUrl.searchParams.get("bridgeUrl") ?? "",
     );
+    const authorization = request.headers.get("authorization")?.trim() ?? "";
+    if (!authorization.startsWith("Bearer ")) {
+      return Response.json(
+        { error: "The local bridge pairing token is required." },
+        { status: 401 },
+      );
+    }
     return await forwardBridgeRequest(
       new URL("/health", bridgeUrl),
       {
-        headers: { "cache-control": "no-store" },
+        headers: {
+          authorization,
+          "cache-control": "no-store",
+        },
         method: "GET",
         signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
       },

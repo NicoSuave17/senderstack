@@ -62,7 +62,7 @@ The report must expose:
 
 - configuration findings and source/collection warnings separately;
 - DNS question and answer coverage;
-- source-by-source email lookup coverage;
+- GHunt lookup status and any GHunt surface warnings;
 - the checked date and available first/last-seen dates;
 - the full underlying security posture findings;
 - complete mail-security fields and raw positive DNS answers;
@@ -71,8 +71,8 @@ The report must expose:
 
 ## Privacy
 
-Domain scans use public DNS and bounded public HTTPS requests. Email exposure
-lookups send the complete address to HIBP and configured exact-address sources
-shown before the lookup starts. Gravatar receives only the MD5 hash computed
-locally. SenderStack does not send an email or authenticate to the target
-account. Optional sources that are disabled are reported as `not-configured`.
+Domain scans use public DNS and bounded public HTTPS requests. Email lookup uses
+only the user-authenticated local GHunt bridge. The Google session and derived
+credentials remain on the user&apos;s device; SenderStack stores only normalized
+public Google evidence and check dates. A bridge failure is reported as a
+failure, never as a clean empty result.

@@ -16,16 +16,22 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type {
-  CalendarExposureLevel,
-  GoogleAccountProfile,
-} from "../../lib/email-recon/types";
+import { normalizeGhuntEmailExport } from "../../lib/ghunt/result";
+import type { GhuntGoogleProfile } from "../../lib/ghunt/types";
+
+export { normalizeGhuntEmailExport } from "../../lib/ghunt/result";
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const PROJECT_ROOT = resolve(dirname(SCRIPT_PATH), "..", "..");
 const GHUNT_ROOT = join(PROJECT_ROOT, ".senderstack", "ghunt");
 const GHUNT_PROFILES_ROOT = join(GHUNT_ROOT, "profiles");
 const GHUNT_VENV_ROOT = join(GHUNT_ROOT, "venv");
+const GHUNT_EMAIL_ADAPTER = join(
+  PROJECT_ROOT,
+  "integrations",
+  "ghunt",
+  "email_lookup.py",
+);
 const GHUNT_VERSION = "2.3.4";
 const DEFAULT_PROFILE_NAME = "default";
 const DEFAULT_BRIDGE_HOST = "127.0.0.1";
@@ -54,7 +60,7 @@ type GhuntLookupStatus = "found" | "not-found";
 
 type GhuntLookupResult = {
   checkedAt: string;
-  profile: GoogleAccountProfile | null;
+  profile: GhuntGoogleProfile | null;
   status: GhuntLookupStatus;
   warnings: string[];
 };
@@ -327,8 +333,8 @@ export async function runGhuntEmailLookup(
     await assertGhuntInstalled();
 
     const result = await spawnProcess(
-      resolveVenvGhunt(),
-      createGhuntEmailArgs(email, jsonPath),
+      resolveVenvPython(),
+      [GHUNT_EMAIL_ADAPTER, email, jsonPath],
       {
         capture: true,
         env: buildGhuntEnv(profileName),
@@ -385,92 +391,6 @@ export async function getGhuntStatus(
     installed,
     profileHome: resolveProfileHome(normalizedProfile),
     profileName: normalizedProfile,
-  };
-}
-
-export function normalizeGhuntEmailExport(
-  payload: unknown,
-  email: string,
-  checkedAt = new Date().toISOString(),
-): GhuntLookupResult {
-  const root = asRecord(payload);
-  if (!root) {
-    return {
-      checkedAt,
-      profile: null,
-      status: "not-found",
-      warnings: ["GHunt returned an empty export."],
-    };
-  }
-
-  const container = findProfileContainer(root);
-  if (!container) {
-    return {
-      checkedAt,
-      profile: null,
-      status: "not-found",
-      warnings: ["GHunt did not find a public Google profile."],
-    };
-  }
-
-  const profileData = asRecord(container.profile);
-  if (!profileData) {
-    return {
-      checkedAt,
-      profile: null,
-      status: "not-found",
-      warnings: ["GHunt returned an unexpected profile export."],
-    };
-  }
-
-  const personId = readString(profileData, "personId");
-  const names = asRecord(profileData.names);
-  const profileName = asRecord(names?.PROFILE);
-  const photos = asRecord(profileData.profilePhotos);
-  const profilePhoto = asRecord(photos?.PROFILE);
-  const sourceIds = asRecord(profileData.sourceIds);
-  const profileSource = asRecord(sourceIds?.PROFILE);
-  const extendedData = asRecord(profileData.extendedData);
-  const gplusData = asRecord(extendedData?.gplusData);
-  const inAppReachability = asRecord(profileData.inAppReachability);
-  const reachabilityProfile = asRecord(inAppReachability?.PROFILE);
-  const maps = asRecord(container.maps);
-  const mapsStats = asRecord(maps?.stats);
-  const calendar = asRecord(container.calendar);
-  const calendarDetails = asRecord(calendar?.details);
-  const calendarEvents = asRecord(calendar?.events);
-  const eventItems = asArray(calendarEvents?.items);
-  const servicesActivated = uniqueStrings(asArray(reachabilityProfile?.apps).flatMap((value) =>
-    typeof value === "string" ? [value] : [],
-  ));
-  const mapCount = sumMapStats(mapsStats);
-  const enterprise = readBoolean(gplusData, "isEntrepriseUser");
-  const profile: GoogleAccountProfile = {
-    email,
-    gaiaId: personId,
-    displayName: readString(profileName, "fullname"),
-    profilePhotoUrl:
-      profilePhoto && !readBoolean(profilePhoto, "isDefault")
-        ? readString(profilePhoto, "url")
-        : null,
-    accountType: enterprise ? "workspace" : personId ? "consumer" : "unknown",
-    workspaceDomain: enterprise ? emailDomain(email) : null,
-    servicesActivated,
-    youtubeChannelUrl: null,
-    mapsReviewsPublic: mapsStats !== null,
-    mapsReviewsCount: mapCount,
-    calendarPublic: calendarDetails !== null || eventItems.length > 0,
-    calendarExposureLevel: calendarExposureFrom(calendarDetails, eventItems),
-    lastProfileEdit: readString(profileSource, "lastUpdated"),
-    otherUsernames: [],
-    checkedAt,
-  };
-
-  return {
-    checkedAt,
-    profile,
-    status: "found",
-    warnings: [],
   };
 }
 
@@ -532,15 +452,14 @@ async function moduleCommand(
       throw new Error("ghunt email requires an email address.");
     }
     await ensureProfileHome(parsed.profileName);
-    if (parsed.jsonPath === "-") {
-      await runModuleWithTempJson(
-        createGhuntEmailArgs(email),
-        parsed.profileName,
-      );
+    if (parsed.jsonPath) {
+      const result = await runGhuntEmailLookup(email, {
+        profileName: parsed.profileName,
+      });
+      await writeJsonOutput(parsed.jsonPath, result);
       return;
     }
-    const args = createGhuntEmailArgs(email, parsed.jsonPath ?? undefined);
-    await runGhuntCommand(args, {
+    await runGhuntCommand(createGhuntEmailArgs(email), {
       env: buildGhuntEnv(parsed.profileName),
     });
     return;
@@ -676,6 +595,19 @@ async function handleBridgeRequest(
   const method = request.method ?? "GET";
   const url = new URL(request.url ?? "/", `http://${options.host}:${options.port}`);
 
+  if (method === "OPTIONS") {
+    sendCorsPreflight(response);
+    return;
+  }
+
+  const authHeader = request.headers.authorization?.trim() ?? "";
+  if (authHeader !== `Bearer ${options.token}`) {
+    sendJson(response, 401, {
+      error: "Unauthorized.",
+    });
+    return;
+  }
+
   if (url.pathname === "/health" && method === "GET") {
     const status = await getGhuntStatus(options.profileName);
     sendJson(response, 200, {
@@ -690,21 +622,8 @@ async function handleBridgeRequest(
     return;
   }
 
-  if (method === "OPTIONS") {
-    sendCorsPreflight(response);
-    return;
-  }
-
   if (url.pathname !== "/google-profile" || method !== "POST") {
     sendJson(response, 404, { error: "Not found." });
-    return;
-  }
-
-  const authHeader = request.headers.authorization?.trim() ?? "";
-  if (authHeader !== `Bearer ${options.token}`) {
-    sendJson(response, 401, {
-      error: "Unauthorized.",
-    });
     return;
   }
 
@@ -1061,47 +980,6 @@ function isPythonVersionAtLeast(
   return version.minor >= minor;
 }
 
-function emailDomain(email: string): string {
-  return email.split("@")[1]?.toLowerCase() ?? "";
-}
-
-function calendarExposureFrom(
-  details: JsonShape | null,
-  eventItems: unknown[],
-): CalendarExposureLevel {
-  if (!details && eventItems.length === 0) {
-    return "none";
-  }
-  return eventItems.length > 0 ? "full-events" : "metadata";
-}
-
-function findProfileContainer(root: JsonShape): JsonShape | null {
-  for (const value of Object.values(root)) {
-    const record = asRecord(value);
-    if (record && "profile" in record) {
-      return record;
-    }
-  }
-  return null;
-}
-
-function sumMapStats(stats: JsonShape | null): number | null {
-  if (!stats) {
-    return null;
-  }
-  const keys = ["Reviews", "Ratings", "Photos"] as const;
-  let total = 0;
-  let matched = false;
-  for (const key of keys) {
-    const value = stats[key];
-    if (typeof value === "number" && Number.isFinite(value)) {
-      total += value;
-      matched = true;
-    }
-  }
-  return matched ? total : 0;
-}
-
 function uniqueStrings(values: unknown[]): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
@@ -1113,30 +991,6 @@ function uniqueStrings(values: unknown[]): string[] {
     result.push(trimmed);
   }
   return result;
-}
-
-function asRecord(value: unknown): JsonShape | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return null;
-  }
-  return value as JsonShape;
-}
-
-function asArray(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
-
-function readString(value: JsonShape | null, key: string): string | null {
-  if (!value) return null;
-  const selected = value[key];
-  return typeof selected === "string" && selected.trim().length > 0
-    ? selected
-    : null;
-}
-
-function readBoolean(value: JsonShape | null, key: string): boolean {
-  if (!value) return false;
-  return value[key] === true;
 }
 
 function looksLikeEmail(value: string): boolean {
@@ -1306,6 +1160,10 @@ function sendCorsPreflight(response: ServerResponse): void {
 }
 
 async function writeJsonOutput(path: string, value: unknown): Promise<void> {
+  if (path === "-") {
+    process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+    return;
+  }
   const resolved = resolve(path);
   await mkdir(dirname(resolved), { recursive: true });
   await writeFile(resolved, `${JSON.stringify(value, null, 2)}\n`, "utf8");

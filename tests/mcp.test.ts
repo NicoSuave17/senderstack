@@ -27,7 +27,7 @@ test("starts the local MCP adapter and advertises the agent tools", async () => 
     const tools = await client.listTools();
     assert.deepEqual(
       tools.tools.map((tool) => tool.name).sort(),
-      ["get_scan", "lookup_email", "query_history", "scan_domain"],
+      ["get_scan", "query_history", "scan_domain"],
     );
     assert.equal(
       tools.tools.find((tool) => tool.name === "scan_domain")?.annotations

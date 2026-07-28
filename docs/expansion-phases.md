@@ -34,11 +34,11 @@ gated.
 - Private account inventory associations without duplicating the canonical
   public-intelligence record for a domain.
 - Versioned staged scan and history endpoints under `/api/v1`.
-- Account-owned staged email exposure lookup endpoints under `/api/v1`, with
-  itemized source coverage and an explicit exact-address privacy disclosure.
+- GHunt-only email lookup in the web app through a user-authenticated local
+  bridge; no server-side email lookup API.
 - OpenAPI 3.1 at `/openapi.json` and human documentation at `/docs`.
-- A tested local stdio MCP adapter for Claude Code and Codex, including complete
-  domain and email lookup orchestration.
+- A tested local stdio MCP adapter for Claude Code and Codex domain scans and
+  historical queries.
 - Dependency-ready execution with four concurrent stage requests and
   concurrency-safe normalized stage persistence.
 
@@ -59,9 +59,9 @@ Status: implemented and verified locally.
   security fields, website/script evidence, and passive history.
 - Retain structured current changes and an accumulated dated change timeline.
 - Withhold removals when the source required for comparison did not complete.
-- Persist normalized email breach, account, and profile evidence alongside the
-  saved report.
-- Export complete domain and email reports as JSON and CSV.
+- Persist normalized GHunt public Google evidence with first-seen and
+  last-checked dates.
+- Export complete domain and GHunt email reports as JSON and CSV.
 
 The governing claim rules are in
 [`reporting-contract.md`](reporting-contract.md).

@@ -17,7 +17,6 @@ import {
   DNS_BRUTE_STAGE_IDS,
   RECON_STAGE_IDS,
 } from "../lib/recon/types";
-import { EMAIL_RECON_STAGE_IDS } from "../lib/email-recon/types";
 
 test("creates fixed-shape API key identifiers without exposing weak prefixes", () => {
   const id = randomToken(9);
@@ -75,11 +74,6 @@ test("publishes a versioned OpenAPI contract for every public endpoint", () => {
   assert.ok(spec.paths["/api/v1/scans"]);
   assert.ok(spec.paths["/api/v1/scans/{scanId}"]);
   assert.ok(spec.paths["/api/v1/scans/{scanId}/stages/{stage}"]);
-  assert.ok(spec.paths["/api/v1/email-lookups"]);
-  assert.ok(spec.paths["/api/v1/email-lookups/{scanId}"]);
-  assert.ok(
-    spec.paths["/api/v1/email-lookups/{scanId}/stages/{stage}"],
-  );
   assert.ok(spec.paths["/api/v1/history"]);
   const domainInput =
     spec.paths["/api/v1/scans"].post.requestBody.content["application/json"]
@@ -98,16 +92,4 @@ test("publishes a versioned OpenAPI contract for every public endpoint", () => {
     stageParameter.schema.enum,
     RECON_STAGE_IDS,
   );
-  const emailStageParameter =
-    spec.paths[
-      "/api/v1/email-lookups/{scanId}/stages/{stage}"
-    ].post.parameters.find(
-      (parameter) => "name" in parameter && parameter.name === "stage",
-    );
-  assert.ok(
-    emailStageParameter &&
-      "schema" in emailStageParameter &&
-      emailStageParameter.schema,
-  );
-  assert.deepEqual(emailStageParameter.schema.enum, EMAIL_RECON_STAGE_IDS);
 });

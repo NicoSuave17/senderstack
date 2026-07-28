@@ -433,110 +433,35 @@ async function initializeSchema(): Promise<void> {
       "CREATE INDEX IF NOT EXISTS tech_detections_domain_idx ON tech_detections(domain)",
     ),
     d1.prepare(`
-      CREATE TABLE IF NOT EXISTS email_lookups (
+      CREATE TABLE IF NOT EXISTS ghunt_email_lookups (
         id TEXT PRIMARY KEY NOT NULL,
         email TEXT NOT NULL,
-        email_domain TEXT NOT NULL,
-        provider_type TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'running',
-        result_json TEXT,
-        started_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        completed_at INTEGER,
-        user_id TEXT,
-        api_key_id TEXT,
-        requested_via TEXT NOT NULL DEFAULT 'web'
-      )
-    `),
-    d1.prepare(`
-      CREATE TABLE IF NOT EXISTS email_lookup_stages (
-        email_lookup_id TEXT NOT NULL,
-        stage TEXT NOT NULL,
+        status TEXT NOT NULL,
         result_json TEXT NOT NULL,
-        duration_ms INTEGER NOT NULL DEFAULT 0,
-        completed_at INTEGER NOT NULL,
-        PRIMARY KEY (email_lookup_id, stage),
-        FOREIGN KEY (email_lookup_id) REFERENCES email_lookups(id) ON DELETE CASCADE
+        user_id TEXT,
+        checked_at INTEGER NOT NULL
       )
     `),
     d1.prepare(`
-      CREATE TABLE IF NOT EXISTS email_breach_records (
-        id TEXT PRIMARY KEY NOT NULL,
-        email_lookup_id TEXT NOT NULL,
-        breach_name TEXT NOT NULL,
-        breach_date TEXT,
-        data_classes_json TEXT NOT NULL DEFAULT '[]',
-        source TEXT NOT NULL,
-        description TEXT,
-        verified INTEGER NOT NULL DEFAULT 0,
-        first_seen INTEGER NOT NULL,
-        last_seen INTEGER NOT NULL,
-        UNIQUE (email_lookup_id, breach_name, source),
-        FOREIGN KEY (email_lookup_id) REFERENCES email_lookups(id) ON DELETE CASCADE
-      )
-    `),
-    d1.prepare(`
-      CREATE TABLE IF NOT EXISTS email_account_enum (
-        id TEXT PRIMARY KEY NOT NULL,
-        email TEXT NOT NULL,
-        service_name TEXT NOT NULL,
-        service_domain TEXT NOT NULL,
-        account_exists INTEGER NOT NULL,
-        detection_method TEXT NOT NULL,
-        evidence_json TEXT NOT NULL,
-        recovery_email TEXT,
-        recovery_phone TEXT,
-        first_seen INTEGER NOT NULL,
-        last_seen INTEGER NOT NULL,
-        ttl_expires INTEGER NOT NULL,
-        UNIQUE (email, service_domain)
-      )
-    `),
-    d1.prepare(`
-      CREATE TABLE IF NOT EXISTS email_google_profiles (
-        id TEXT PRIMARY KEY NOT NULL,
-        email TEXT NOT NULL UNIQUE,
+      CREATE TABLE IF NOT EXISTS ghunt_email_profiles (
+        email TEXT PRIMARY KEY NOT NULL,
         gaia_id TEXT,
-        display_name TEXT,
-        profile_photo_url TEXT,
-        account_type TEXT NOT NULL,
-        workspace_domain TEXT,
-        services_json TEXT NOT NULL DEFAULT '[]',
-        youtube_channel_url TEXT,
-        maps_reviews_public INTEGER,
-        maps_reviews_count INTEGER,
-        calendar_public INTEGER,
-        calendar_exposure_level TEXT,
-        last_profile_edit TEXT,
-        other_usernames_json TEXT NOT NULL DEFAULT '[]',
+        profile_json TEXT NOT NULL,
         first_seen INTEGER NOT NULL,
-        last_seen INTEGER NOT NULL,
-        ttl_expires INTEGER NOT NULL
+        last_seen INTEGER NOT NULL
       )
     `),
     d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_lookups_updated_idx ON email_lookups(updated_at)",
+      "CREATE INDEX IF NOT EXISTS ghunt_email_lookups_email_checked_idx ON ghunt_email_lookups(email, checked_at)",
     ),
     d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_lookups_email_updated_idx ON email_lookups(email, updated_at)",
+      "CREATE INDEX IF NOT EXISTS ghunt_email_lookups_user_checked_idx ON ghunt_email_lookups(user_id, checked_at)",
     ),
     d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_lookup_stages_lookup_completed_idx ON email_lookup_stages(email_lookup_id, completed_at)",
+      "CREATE INDEX IF NOT EXISTS ghunt_email_profiles_gaia_idx ON ghunt_email_profiles(gaia_id)",
     ),
     d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_breach_lookup_idx ON email_breach_records(email_lookup_id)",
-    ),
-    d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_account_enum_email_idx ON email_account_enum(email)",
-    ),
-    d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_account_enum_ttl_idx ON email_account_enum(ttl_expires)",
-    ),
-    d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_google_profiles_gaia_idx ON email_google_profiles(gaia_id)",
-    ),
-    d1.prepare(
-      "CREATE INDEX IF NOT EXISTS email_google_profiles_ttl_idx ON email_google_profiles(ttl_expires)",
+      "CREATE INDEX IF NOT EXISTS ghunt_email_profiles_last_seen_idx ON ghunt_email_profiles(last_seen)",
     ),
   ]);
 

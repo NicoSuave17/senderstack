@@ -32,13 +32,49 @@ export function GhuntBridgePanel() {
   );
 
   useEffect(() => {
-    const stored = loadGhuntBridgeSettings();
-    if (stored) {
+    const controller = new AbortController();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      const stored = loadGhuntBridgeSettings();
+      if (!stored) return;
       setSettings(stored);
       if (stored.token.trim()) {
-        void testBridge(stored);
+        setTesting(true);
+        void fetchGhuntBridgeHealth(stored, controller.signal)
+          .then((nextHealth) => {
+            if (cancelled) return;
+            setHealth(nextHealth);
+            setNotice({
+              kind: "success",
+              text: `Connected to ${stored.bridgeUrl}. SenderStack can use this browser's local GHunt helper.`,
+            });
+          })
+          .catch((error: unknown) => {
+            if (
+              cancelled ||
+              (error instanceof DOMException && error.name === "AbortError")
+            ) {
+              return;
+            }
+            setHealth(null);
+            setNotice({
+              kind: "error",
+              text:
+                error instanceof Error
+                  ? error.message
+                  : "The GHunt bridge could not be reached.",
+            });
+          })
+          .finally(() => {
+            if (!cancelled) setTesting(false);
+          });
       }
-    }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, []);
 
   const commands = useMemo(
@@ -148,7 +184,7 @@ export function GhuntBridgePanel() {
     <article className="account-panel ghunt-panel">
       <div className="account-panel-heading">
         <div>
-          <p className="section-kicker">Google profile connector</p>
+          <p className="section-kicker">GHunt email connector</p>
           <h2>Use your own Google account through GHunt</h2>
         </div>
         <span>{statusLabel}</span>
@@ -158,8 +194,9 @@ export function GhuntBridgePanel() {
         <section className="ghunt-panel-copy">
           <p>
             Pair a local GHunt bridge on the same machine as your browser.
-            SenderStack only receives the normalized Google-profile fields.
-            Your login stays on your device.
+            GHunt is SenderStack&apos;s only email lookup provider. SenderStack
+            receives only normalized public Google evidence; your login stays
+            on your device.
           </p>
 
           <ol className="ghunt-steps">

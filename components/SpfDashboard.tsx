@@ -11,7 +11,7 @@ import {
   DomainIntelligence,
   InventoryExportButton,
 } from "@/components/DomainIntelligence";
-import { EmailReconPanel } from "@/components/EmailReconPanel";
+import { GhuntEmailPanel } from "@/components/GhuntEmailPanel";
 
 const EMPTY_INVENTORY: InventoryResponse = {
   canReviewLearning: false,
@@ -263,7 +263,7 @@ export function SpfDashboard() {
             </button>
           </div>
           {scanMode === "email" ? (
-            <EmailReconPanel
+            <GhuntEmailPanel
               initialRequest={emailLookupRequest}
               onInitialRequestHandled={(requestId) => {
                 setEmailLookupRequest((current) =>
@@ -312,7 +312,7 @@ export function SpfDashboard() {
               </form>
               <p className="scanner-hint">
                 {isPlainEmailInput(domainInput)
-                  ? "Email detected. Submitting will run the email exposure lookup, not the company-domain scan."
+                  ? "Email detected. Submitting will run GHunt through your authenticated local bridge, not the company-domain scan."
                   : "Runs bounded, resumable public-record stages with no paid data providers. Unknown fingerprints enter a learning queue instead of becoming guesses."}
               </p>
               {scanProgress ? (

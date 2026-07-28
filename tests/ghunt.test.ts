@@ -57,10 +57,10 @@ test("normalizeGhuntEmailExport maps GHunt email JSON into SenderStack profile d
           details: {
             id: "calendar-id",
             summary: "Team calendar",
-            timeZone: "UTC",
+            time_zone: "UTC",
           },
           events: {
-            accessRole: "reader",
+            access_role: "reader",
             items: [{ id: "event-1" }],
             summary: "Team calendar",
           },
@@ -114,10 +114,15 @@ test("normalizeGhuntEmailExport maps GHunt email JSON into SenderStack profile d
   assert.equal(normalized.profile?.accountType, "workspace");
   assert.equal(normalized.profile?.workspaceDomain, "example.com");
   assert.equal(normalized.profile?.servicesActivated.join(","), "Drive,Calendar");
-  assert.equal(normalized.profile?.mapsReviewsPublic, true);
-  assert.equal(normalized.profile?.mapsReviewsCount, 9);
-  assert.equal(normalized.profile?.calendarPublic, true);
-  assert.equal(normalized.profile?.calendarExposureLevel, "full-events");
+  assert.equal(normalized.profile?.maps.public, true);
+  assert.equal(normalized.profile?.maps.reviews, 2);
+  assert.equal(normalized.profile?.maps.ratings, 4);
+  assert.equal(normalized.profile?.maps.photos, 3);
+  assert.equal(normalized.profile?.maps.totalContributions, 9);
+  assert.equal(normalized.profile?.calendar.public, true);
+  assert.equal(normalized.profile?.calendar.eventsCount, 1);
+  assert.equal(normalized.profile?.calendar.exposureLevel, "full-events");
+  assert.equal(normalized.profile?.calendar.timeZone, "UTC");
   assert.equal(normalized.profile?.lastProfileEdit, "2026/07/27 05:22:00 (UTC)");
   assert.equal(normalized.profile?.checkedAt, "2026-07-27T10:22:00.000Z");
 });

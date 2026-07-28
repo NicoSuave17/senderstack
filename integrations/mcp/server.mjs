@@ -26,7 +26,7 @@ server.registerTool(
         .string()
         .min(1)
         .max(253)
-        .describe("Domain, URL, or work email to scan."),
+        .describe("Public domain or URL to scan."),
       timeoutSeconds: z
         .number()
         .int()
@@ -115,76 +115,6 @@ server.registerTool(
 );
 
 server.registerTool(
-  "lookup_email",
-  {
-    title: "Look up public email exposure",
-    description:
-      "Run a complete SenderStack email exposure lookup. The complete email address is sent to configured public lookup sources; no message is sent to the inbox.",
-    inputSchema: {
-      email: z.string().email().max(254),
-      timeoutSeconds: z
-        .number()
-        .int()
-        .min(15)
-        .max(180)
-        .default(90)
-        .describe("Maximum time to wait for the complete lookup."),
-    },
-    outputSchema: {
-      email: z.string(),
-      progress: z.number(),
-      result: z.unknown().nullable(),
-      scanId: z.string(),
-      status: z.string(),
-    },
-    annotations: {
-      destructiveHint: false,
-      idempotentHint: false,
-      openWorldHint: true,
-      readOnlyHint: false,
-    },
-  },
-  async ({ email, timeoutSeconds }) =>
-    toolResult(async () => {
-      const created = await apiRequest("/api/v1/email-lookups", {
-        body: JSON.stringify({ email }),
-        method: "POST",
-      });
-      const initial = objectProperty(created, "data");
-      const scanId = stringProperty(initial, "scanId");
-      if (!scanId) {
-        throw new Error("SenderStack did not return an email lookup ID.");
-      }
-
-      const deadline = Date.now() + timeoutSeconds * 1_000;
-      let lookup = await readEmailLookup(scanId);
-      while (stringProperty(lookup, "status") !== "complete") {
-        if (Date.now() >= deadline) {
-          throw new Error(
-            `Email lookup ${scanId} is still running after ${timeoutSeconds} seconds.`,
-          );
-        }
-        if (stringProperty(lookup, "status") === "failed") {
-          throw new Error(`SenderStack email lookup ${scanId} failed.`);
-        }
-        const readyStages = stringArrayProperty(lookup, "readyStages");
-        if (readyStages.length === 0) {
-          await delay(150);
-        } else {
-          await mapConcurrent(readyStages, 4, (stage) =>
-            apiRequest(
-              `/api/v1/email-lookups/${encodeURIComponent(scanId)}/stages/${encodeURIComponent(stage)}`,
-              { method: "POST" },
-            ),
-          );
-        }
-        lookup = await readEmailLookup(scanId);
-      }
-      return emailLookupOutput(lookup);
-    }),
-);
-
-server.registerTool(
   "query_history",
   {
     title: "Query intelligence history",
@@ -235,13 +165,6 @@ async function readScan(scanId) {
   return objectProperty(response, "data");
 }
 
-async function readEmailLookup(scanId) {
-  const response = await apiRequest(
-    `/api/v1/email-lookups/${encodeURIComponent(scanId)}`,
-  );
-  return objectProperty(response, "data");
-}
-
 async function apiRequest(path, init = {}, attemptsRemaining = 2) {
   if (!apiKey) {
     throw new Error(
@@ -286,22 +209,6 @@ function scanOutput(scan) {
     domain,
     progress: numberProperty(scan, "progress") ?? 0,
     result: Reflect.get(scan, "result") ?? null,
-    scanId,
-    status,
-  };
-}
-
-function emailLookupOutput(lookup) {
-  const scanId = stringProperty(lookup, "scanId");
-  const email = stringProperty(lookup, "email");
-  const status = stringProperty(lookup, "status");
-  if (!scanId || !email || !status) {
-    throw new Error("SenderStack returned an incomplete email lookup response.");
-  }
-  return {
-    email,
-    progress: numberProperty(lookup, "progress") ?? 0,
-    result: Reflect.get(lookup, "result") ?? null,
     scanId,
     status,
   };

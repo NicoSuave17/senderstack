@@ -1,4 +1,7 @@
-import type { GoogleAccountProfile } from "@/lib/email-recon/types";
+import type {
+  GhuntBridgeLookupResponse,
+  GhuntGoogleProfile,
+} from "@/lib/ghunt/types";
 
 export type GhuntBridgeSettings = {
   bridgeUrl: string;
@@ -16,13 +19,7 @@ export type GhuntBridgeHealth = {
   service?: string;
 };
 
-export type GhuntBridgeLookupResponse = {
-  checkedAt?: string;
-  profile?: GoogleAccountProfile | null;
-  source?: string;
-  status?: "error" | "found" | "not-found";
-  warnings?: string[];
-};
+export type { GhuntBridgeLookupResponse, GhuntGoogleProfile };
 
 const STORAGE_KEY = "senderstack.ghunt.bridge";
 const DEFAULT_BRIDGE_URL = "http://127.0.0.1:8787";
@@ -137,13 +134,19 @@ export async function fetchGhuntBridgeHealth(
   const relayUrl = localGhuntRelayUrl(settings.bridgeUrl);
   const response = relayUrl
     ? await fetch(relayUrl, {
-      headers: { "cache-control": "no-store" },
-      signal,
+        headers: {
+          authorization: `Bearer ${settings.token}`,
+          "cache-control": "no-store",
+        },
+        signal,
       })
     : await fetchLocalGhuntBridge(
         new URL("/health", settings.bridgeUrl),
         {
-          headers: { "cache-control": "no-store" },
+          headers: {
+            authorization: `Bearer ${settings.token}`,
+            "cache-control": "no-store",
+          },
           signal,
         },
       );

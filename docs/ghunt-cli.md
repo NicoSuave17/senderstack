@@ -1,8 +1,9 @@
 # GHunt bridge and CLI
 
-SenderStack can use GHunt as a local, user-authenticated Google-profile source.
-The key constraint is simple: Google credentials stay on the user&apos;s machine.
-SenderStack only reads the normalized profile response from a local bridge.
+GHunt is SenderStack&apos;s only email lookup provider. It runs locally with the
+user&apos;s authenticated Google account. Google credentials stay on the user&apos;s
+machine, and SenderStack reads only the normalized public Google result from
+the local bridge.
 
 ## What gets installed
 
@@ -62,9 +63,17 @@ SenderStack host. A published SenderStack site connects to the local bridge
 directly and the browser may ask the user to allow local-network access.
 
 `POST /google-profile` accepts `{ "email": "person@example.com" }` and returns
-a normalized `GoogleAccountProfile` payload. SenderStack&apos;s browser UI reads
-that response from the local bridge, then sends the normalized profile data
-back to SenderStack so it can be stored with the email lookup record.
+a normalized GHunt profile payload. It includes the Gaia ID, account type,
+profile media, activated services, separate Maps review/rating/photo counts,
+Calendar metadata and event count, and Play Games evidence when GHunt returns
+them. SenderStack&apos;s browser reads that response and stores it with first-seen,
+last-checked, and GHunt source-check dates.
+
+The bridge uses SenderStack&apos;s pinned GHunt 2.3.4 adapter for JSON output because
+that upstream release&apos;s `email --json` code references Maps variables removed
+by an upstream change. The adapter calls the same authenticated GHunt modules,
+keeps failures isolated by Google surface, and never reads or exports the GHunt
+credential file.
 
 ## CLI commands
 

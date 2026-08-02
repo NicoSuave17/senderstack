@@ -87,6 +87,19 @@ test("publishes a versioned OpenAPI contract for every public endpoint", () => {
   assert.ok(spec.paths["/api/v1/url-crawls/{crawlId}"]);
   assert.ok(spec.paths["/api/v1/url-crawls/{crawlId}/advance"]);
   assert.ok(spec.paths["/api/v1/history"]);
+  assert.equal(
+    spec.components.schemas.UrlCrawlEnvelope.properties.data.$ref,
+    "#/components/schemas/UrlInventory",
+  );
+  assert.deepEqual(
+    spec.components.schemas.UrlInventoryRecord.properties.resourceType.enum,
+    ["api-endpoint", "page", "route-pattern"],
+  );
+  assert.ok(
+    spec.components.schemas.UrlCrawlCoverage.required.includes(
+      "archiveQueriesProcessed",
+    ),
+  );
   const domainInput =
     spec.paths["/api/v1/scans"].post.requestBody.content["application/json"]
       .schema.properties.domain;

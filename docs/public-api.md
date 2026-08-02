@@ -86,15 +86,27 @@ client creates or resumes a crawl with `POST /api/v1/url-crawls`, advances one
 bounded batch at a time, and reads the accumulated inventory by crawl ID. The
 default run verifies at most 500 pages to depth 6; the hard limits are 1,000
 verified pages, depth 12, 50 sitemap documents, and 5,000 discovered
-candidates. The crawler uses direct public HTTPS only, follows robots rules,
-does not execute JavaScript or submit forms, and never spends Spider credits.
+candidates. The crawler uses bounded public read-only requests and never spends
+Spider credits. It checks standard sitemap, feed, manifest, and service-worker
+locations even when robots.txt does not exist; follows published robots rules
+when they do exist; and combines same-site links, pagination, structured data,
+JavaScript imports/static routes, public source maps, framework manifests,
+previous SenderStack evidence, one bounded latest-index Common Crawl query, and
+Wayback evidence when the normal scan has none. Public archive failures degrade
+gracefully and do not fail target-site discovery.
 
 URL records include state, HTTP status, title, content type, redirect or
-canonical destination, source provenance, crawl depth, first-seen,
-last-seen, and last-checked dates. External redirect query values and sensitive
-same-site query values are not stored. A completed crawl means the known public
-frontier was exhausted within the declared limits; it is not a claim that
-private, unlinked, or undisclosed paths do not exist.
+canonical destination, resource type (<code>page</code>,
+<code>api-endpoint</code>, or <code>route-pattern</code>), source provenance,
+crawl depth, SenderStack first-seen/last-seen/last-checked dates, and separate
+public-archive first/last capture dates when returned. Coverage reports counts
+for pages, scripts/source maps, manifests, feeds, sitemaps, archives, queued
+work, and the record count supported by each discovery source. External
+redirect query values and sensitive same-site query values are not stored. API
+and dynamic-route templates are static evidence: the crawler does not invoke
+them, execute page JavaScript, submit forms, or guess payloads. A completed
+crawl means the known public frontier was exhausted within the declared limits;
+it is not a claim that private, unlinked, or undisclosed paths do not exist.
 
 Default per-key limits:
 
@@ -114,8 +126,9 @@ official TypeScript SDK. It exposes:
 
 - `scan_domain`: creates and fully orchestrates a staged scan;
 - `get_scan`: reads an account-owned scan; and
-- `inventory_urls`: creates or resumes a deep URL crawl and advances it until
-  completion, its page limit, or the caller&apos;s timeout;
+- `inventory_urls`: creates or resumes the same public page/API/route discovery
+  crawl and advances it until completion, its page limit, or the caller&apos;s
+  timeout;
 - `query_history`: queries first-party history.
 
 The adapter reads `SENDERSTACK_API_KEY` and `SENDERSTACK_URL` from its process

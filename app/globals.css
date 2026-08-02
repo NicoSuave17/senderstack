@@ -2564,7 +2564,7 @@ summary:focus-visible {
 
 .url-coverage-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
   gap: 7px;
 }
 
@@ -2602,6 +2602,50 @@ summary:focus-visible {
   flex-wrap: wrap;
   color: var(--muted);
   font-size: 8px;
+}
+
+.url-source-summary {
+  display: grid;
+  gap: 7px;
+  padding: 11px 12px;
+  border: 1px solid #c4ded6;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.url-source-summary > strong {
+  font-size: 9px;
+}
+
+.url-source-summary > div {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.url-source-summary span,
+.url-resource-type {
+  display: inline-flex;
+  gap: 5px;
+  align-items: center;
+  width: fit-content;
+  border: 1px solid #c7d8d2;
+  border-radius: 999px;
+  padding: 3px 7px;
+  background: #f7fbf9;
+  color: #42544e;
+  font-family: var(--font-geist-mono), monospace;
+  font-size: 7px;
+}
+
+.url-source-summary span b {
+  color: var(--accent-dark);
+}
+
+.url-source-summary small {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.45;
 }
 
 .url-crawl-status,
@@ -2643,6 +2687,18 @@ summary:focus-visible {
   border-color: #ccd1cc;
   background: #eef0ec;
   color: #5c6965;
+}
+
+.url-resource-api-endpoint {
+  border-color: #b8c9ed;
+  background: #eef3ff;
+  color: #344d84;
+}
+
+.url-resource-route-pattern {
+  border-color: #d3c5e8;
+  background: #f5effc;
+  color: #654888;
 }
 
 .url-inventory-note,

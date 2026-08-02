@@ -592,6 +592,8 @@ export const domainUrls = sqliteTable(
     historical: integer("historical", { mode: "boolean" })
       .notNull()
       .default(false),
+    archiveFirstSeenAt: integer("archive_first_seen_at"),
+    archiveLastSeenAt: integer("archive_last_seen_at"),
     firstSeenAt: integer("first_seen_at").notNull(),
     lastSeenAt: integer("last_seen_at").notNull(),
     lastCheckedAt: integer("last_checked_at"),

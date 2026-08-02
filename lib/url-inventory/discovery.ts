@@ -25,8 +25,10 @@ const TRACKING_PARAMETERS = new Set([
 ]);
 
 const SENSITIVE_PARAMETERS = /(?:access|auth|code|credential|email|jwt|key|nonce|oauth|password|secret|session|signature|token)/i;
-const NON_PAGE_EXTENSION = /\.(?:7z|avi|avif|bmp|css|csv|docx?|eot|exe|gif|gz|ico|jpe?g|m4a|map|mov|mp3|mp4|mpeg|otf|pdf|png|pptx?|rar|rss|svg|tar|tgz|tiff?|ttf|txt|wav|webm|webp|woff2?|xlsx?|xml|zip)$/i;
+const NON_PAGE_EXTENSION = /\.(?:7z|avi|avif|bmp|css|csv|docx?|eot|exe|gif|gz|ico|jpe?g|js|json|m4a|map|mjs|mov|mp3|mp4|mpeg|otf|pdf|png|pptx?|rar|rss|svg|tar|tgz|tiff?|ttf|txt|wav|webm|webmanifest|webp|woff2?|xlsx?|xml|zip)$/i;
 const MANIFEST_HINT = /(?:_buildManifest|_ssgManifest|routes-manifest|page-data|app-data|route-rules|manifest\.json)/i;
+const JAVASCRIPT_PATH = /\.(?:js|mjs)(?:$|[?#])/i;
+const FEED_TYPE = /(?:application|text)\/(?:atom\+xml|feed\+json|rss\+xml)|application\/json\+feed/i;
 const MAX_DISCOVERIES_PER_DOCUMENT = 500;
 
 export function normalizeInventoryUrl(
@@ -96,12 +98,17 @@ export function extractPageEvidence(
   allowedHosts: readonly string[],
 ): ExtractedPageEvidence {
   const discoveries = new Map<string, DiscoveredUrl>();
+  const baseTag = html.match(/<base\b[^>]*>/i)?.[0] ?? "";
+  const declaredBase = attributeValue(baseTag, "href");
+  const documentBase = declaredBase
+    ? normalizeInventoryUrl(declaredBase, baseUrl, allowedHosts) ?? baseUrl
+    : baseUrl;
   const add = (
     rawUrl: string,
     source: UrlDiscoverySource,
     kind: UrlFrontierKind | "route-pattern" = "page",
   ) => {
-    const normalized = normalizeInventoryUrl(rawUrl, baseUrl, allowedHosts);
+    const normalized = normalizeInventoryUrl(rawUrl, documentBase, allowedHosts);
     if (!normalized) return;
     const key = `${source}:${kind}:${normalized}`;
     if (!discoveries.has(key) && discoveries.size < MAX_DISCOVERIES_PER_DOCUMENT) {
@@ -124,9 +131,23 @@ export function extractPageEvidence(
     const tag = match[0];
     const href = attributeValue(tag, "href");
     const rel = attributeValue(tag, "rel")?.toLowerCase().split(/\s+/) ?? [];
+    const type = attributeValue(tag, "type") ?? "";
+    const as = attributeValue(tag, "as")?.toLowerCase() ?? "";
     if (!href) continue;
     if (rel.includes("canonical")) add(href, "canonical");
-    if (rel.includes("alternate")) add(href, "alternate");
+    if (rel.includes("next") || rel.includes("prev")) add(href, "pagination");
+    if (rel.includes("sitemap")) add(href, "html-sitemap", "sitemap");
+    if (rel.includes("manifest")) add(href, "web-app-manifest", "manifest");
+    if (rel.includes("serviceworker")) add(href, "service-worker", "javascript");
+    if (rel.includes("alternate")) {
+      add(href, FEED_TYPE.test(type) ? "feed" : "alternate", FEED_TYPE.test(type) ? "feed" : "page");
+    }
+    if (
+      rel.includes("modulepreload") ||
+      (rel.includes("preload") && (as === "script" || JAVASCRIPT_PATH.test(href)))
+    ) {
+      add(href, "javascript-bundle", "javascript");
+    }
   }
   for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
     const tag = match[0];
@@ -137,7 +158,25 @@ export function extractPageEvidence(
   }
 
   for (const match of html.matchAll(/<script\b[^>]*\bsrc\s*=\s*(["'])(.*?)\1/gi)) {
-    if (MANIFEST_HINT.test(match[2])) add(match[2], "framework-manifest", "manifest");
+    add(
+      match[2],
+      MANIFEST_HINT.test(match[2]) ? "framework-manifest" : "javascript-bundle",
+      MANIFEST_HINT.test(match[2]) ? "manifest" : "javascript",
+    );
+  }
+
+  for (const match of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    const attributes = match[1] ?? "";
+    const type = attributeValue(attributes, "type")?.toLowerCase() ?? "";
+    if (attributeValue(attributes, "src") || /(?:ld\+json|importmap|application\/json)/i.test(type)) {
+      continue;
+    }
+    for (const discovery of extractJavaScriptEvidence(match[2] ?? "", documentBase, allowedHosts)) {
+      const key = `${discovery.source}:${discovery.kind}:${discovery.url}`;
+      if (!discoveries.has(key) && discoveries.size < MAX_DISCOVERIES_PER_DOCUMENT) {
+        discoveries.set(key, discovery);
+      }
+    }
   }
 
   const nextData = html.match(
@@ -145,14 +184,21 @@ export function extractPageEvidence(
   )?.[2];
   if (nextData) {
     try {
-      const buildId = Reflect.get(JSON.parse(nextData) as object, "buildId");
+      const payload = JSON.parse(nextData) as object;
+      const buildId = Reflect.get(payload, "buildId");
       if (typeof buildId === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(buildId)) {
         add(`/_next/static/${buildId}/_buildManifest.js`, "framework-manifest", "manifest");
         add(`/_next/static/${buildId}/_ssgManifest.js`, "framework-manifest", "manifest");
       }
+      const page = Reflect.get(payload, "page");
+      if (typeof page === "string") add(page, "framework-manifest");
     } catch {
       // Invalid embedded framework data is ignored; ordinary links still count.
     }
+  }
+
+  if (/\b(?:___gatsby|gatsby-focus-wrapper)\b/i.test(html)) {
+    add("/page-data/app-data.json", "framework-manifest", "manifest");
   }
 
   for (const match of html.matchAll(
@@ -205,6 +251,221 @@ export function extractManifestRoutes(
     }
   }
   return [...discoveries.values()];
+}
+
+export function extractJavaScriptEvidence(
+  body: string,
+  baseUrl: string,
+  allowedHosts: readonly string[],
+): DiscoveredUrl[] {
+  const discoveries = new Map<string, DiscoveredUrl>();
+  const add = (
+    raw: string,
+    source: UrlDiscoverySource,
+    kind: UrlFrontierKind | "route-pattern",
+  ) => {
+    const normalized = normalizeInventoryUrl(
+      decodeJavaScriptString(raw.trim()),
+      baseUrl,
+      allowedHosts,
+    );
+    if (!normalized) return;
+    const key = `${source}:${kind}:${normalized}`;
+    if (!discoveries.has(key) && discoveries.size < MAX_DISCOVERIES_PER_DOCUMENT) {
+      discoveries.set(key, { confidence: "indicative", kind, source, url: normalized });
+    }
+  };
+  const addRoute = (raw: string, propertyRoute = false) => {
+    let candidate = decodeJavaScriptString(raw.trim());
+    if (
+      propertyRoute &&
+      candidate &&
+      !candidate.startsWith("/") &&
+      !candidate.startsWith("https://")
+    ) {
+      candidate = `/${candidate}`;
+    }
+    if (!looksLikePageRoute(candidate)) return;
+    const normalized = normalizeInventoryUrl(candidate, baseUrl, allowedHosts);
+    if (!normalized) return;
+    const pathname = decodeURIComponent(new URL(normalized).pathname);
+    add(
+      candidate,
+      "javascript-route",
+      /(?:\[[^\]]+\]|:[a-zA-Z][\w-]*|\{[^}]+\}|\*)/.test(pathname)
+        ? "route-pattern"
+        : "page",
+    );
+  };
+
+  for (const match of body.matchAll(
+    /(?:path|route|pathname|href|to)\s*[:=]\s*["'`]([^"'`]{1,500})["'`]/gi,
+  )) {
+    addRoute(match[1] ?? "", true);
+  }
+  for (const match of body.matchAll(
+    /["'`](https:\/\/[^"'`\s<>]{1,500}|\/(?!\/)[^"'`\s<>]{0,499})["'`]/g,
+  )) {
+    addRoute(match[1] ?? "");
+  }
+
+  const importPatterns = [
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+    /\b(?:import|export)\s*(?!\()(?:[^;"']{0,500}?\bfrom\s*)?["']([^"']+)["']/g,
+    /\bimportScripts\s*\(\s*["']([^"']+)["']/g,
+    /["']([^"']+\.(?:js|mjs)(?:\?[^"']*)?)["']/g,
+  ];
+  for (const pattern of importPatterns) {
+    for (const match of body.matchAll(pattern)) {
+      const value = match[1] ?? "";
+      if (!JAVASCRIPT_PATH.test(value)) continue;
+      add(value, "javascript-import", "javascript");
+    }
+  }
+
+  for (const match of body.matchAll(
+    /(?:navigator\.)?serviceWorker\.register\s*\(\s*["']([^"']+)["']/gi,
+  )) {
+    add(match[1] ?? "", "service-worker", "javascript");
+  }
+  for (const match of body.matchAll(/[#@]\s*sourceMappingURL=([^\s*]+)/gi)) {
+    const value = match[1]?.trim() ?? "";
+    if (!value.startsWith("data:")) add(value, "source-map", "source-map");
+  }
+  return [...discoveries.values()];
+}
+
+export function extractSourceMapEvidence(
+  body: string,
+  baseUrl: string,
+  allowedHosts: readonly string[],
+): DiscoveredUrl[] {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return [];
+  }
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
+  const contents = Reflect.get(payload, "sourcesContent");
+  if (!Array.isArray(contents)) return [];
+  const discoveries = new Map<string, DiscoveredUrl>();
+  let inspected = 0;
+  for (const value of contents.slice(0, 24)) {
+    if (typeof value !== "string" || inspected >= 500_000) continue;
+    const bounded = value.slice(0, 500_000 - inspected);
+    inspected += bounded.length;
+    for (const discovery of extractJavaScriptEvidence(bounded, baseUrl, allowedHosts)) {
+      if (discovery.kind === "javascript" || discovery.kind === "source-map") continue;
+      const sourced = { ...discovery, source: "source-map" as const };
+      discoveries.set(`${sourced.kind}:${sourced.url}`, sourced);
+      if (discoveries.size >= MAX_DISCOVERIES_PER_DOCUMENT) return [...discoveries.values()];
+    }
+  }
+  return [...discoveries.values()];
+}
+
+export function extractStructuredDocumentEvidence(
+  body: string,
+  baseUrl: string,
+  allowedHosts: readonly string[],
+): DiscoveredUrl[] {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return extractManifestRoutes(body, baseUrl, allowedHosts);
+  }
+  const discoveries = new Map<string, DiscoveredUrl>();
+  const routeKeys = new Set([
+    "action",
+    "href",
+    "id",
+    "matchPath",
+    "pagePath",
+    "path",
+    "pathname",
+    "route",
+    "start_url",
+    "url",
+  ]);
+  const walk = (value: unknown, key: string | null = null) => {
+    if (discoveries.size >= MAX_DISCOVERIES_PER_DOCUMENT) return;
+    if (typeof value === "string") {
+      const decoded = decodeJavaScriptString(value);
+      const routeValue = key && routeKeys.has(key) &&
+        decoded &&
+        !decoded.startsWith("/") &&
+        !decoded.startsWith("https://")
+        ? `/${decoded}`
+        : decoded;
+      const normalized = normalizeInventoryUrl(routeValue, baseUrl, allowedHosts);
+      if (!normalized) return;
+      if (JAVASCRIPT_PATH.test(decoded)) {
+        discoveries.set(`javascript:${normalized}`, {
+          confidence: "indicative",
+          kind: "javascript",
+          source: "framework-manifest",
+          url: normalized,
+        });
+      } else if (key && routeKeys.has(key) && looksLikePageRoute(routeValue)) {
+        const pathname = decodeURIComponent(new URL(normalized).pathname);
+        const dynamic = /(?:\[[^\]]+\]|:[a-zA-Z][\w-]*|\{[^}]+\}|\*)/.test(pathname);
+        discoveries.set(`${dynamic ? "route-pattern" : "page"}:${normalized}`, {
+          confidence: "indicative",
+          kind: dynamic ? "route-pattern" : "page",
+          source: "web-app-manifest",
+          url: normalized,
+        });
+      }
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const nested of value) walk(nested, key);
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [nestedKey, nested] of Object.entries(value)) walk(nested, nestedKey);
+  };
+  walk(payload);
+  for (const discovery of extractManifestRoutes(body, baseUrl, allowedHosts)) {
+    discoveries.set(`${discovery.kind}:${discovery.url}`, discovery);
+  }
+  return [...discoveries.values()].slice(0, MAX_DISCOVERIES_PER_DOCUMENT);
+}
+
+export function extractFeedEvidence(
+  body: string,
+  baseUrl: string,
+  allowedHosts: readonly string[],
+): DiscoveredUrl[] {
+  const discoveries = new Map<string, DiscoveredUrl>();
+  const add = (raw: string) => {
+    const normalized = normalizeInventoryUrl(raw, baseUrl, allowedHosts);
+    if (!normalized || !looksLikePageRoute(normalized)) return;
+    discoveries.set(inventoryUrlIdentity(normalized), {
+      confidence: "strong",
+      kind: "page",
+      source: "feed",
+      url: normalized,
+    });
+  };
+  for (const match of body.matchAll(/<link\b[^>]*\bhref\s*=\s*(["'])(.*?)\1[^>]*>/gi)) {
+    add(match[2] ?? "");
+  }
+  for (const match of body.matchAll(/<link\b[^>]*>([\s\S]*?)<\/link>/gi)) {
+    add(decodeHtml(match[1]?.trim() ?? ""));
+  }
+  for (const match of body.matchAll(/<guid\b[^>]*>([\s\S]*?)<\/guid>/gi)) {
+    add(decodeHtml(match[1]?.trim() ?? ""));
+  }
+  try {
+    const payload = JSON.parse(body) as unknown;
+    collectFeedJsonUrls(payload, add);
+  } catch {
+    // XML feeds are expected; invalid JSON is not an error.
+  }
+  return [...discoveries.values()].slice(0, MAX_DISCOVERIES_PER_DOCUMENT);
 }
 
 export function parseSitemapDocument(body: string): {
@@ -308,6 +569,20 @@ function collectJsonLdUrls(value: unknown, add: (value: string) => void): void {
       }
     }
     collectJsonLdUrls(nested, add);
+  }
+}
+
+function collectFeedJsonUrls(value: unknown, add: (value: string) => void): void {
+  if (Array.isArray(value)) {
+    for (const nested of value) collectFeedJsonUrls(nested, add);
+    return;
+  }
+  if (!value || typeof value !== "object") return;
+  for (const [key, nested] of Object.entries(value)) {
+    if (["external_url", "feed_url", "home_page_url", "url"].includes(key) && typeof nested === "string") {
+      add(nested);
+    }
+    collectFeedJsonUrls(nested, add);
   }
 }
 

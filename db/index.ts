@@ -506,6 +506,8 @@ async function initializeSchema(): Promise<void> {
         crawl_depth INTEGER NOT NULL DEFAULT 0,
         confidence TEXT NOT NULL DEFAULT 'indicative',
         historical INTEGER NOT NULL DEFAULT 0,
+        archive_first_seen_at INTEGER,
+        archive_last_seen_at INTEGER,
         first_seen_at INTEGER NOT NULL,
         last_seen_at INTEGER NOT NULL,
         last_checked_at INTEGER,
@@ -612,6 +614,18 @@ async function initializeSchema(): Promise<void> {
     await d1
       .prepare(`ALTER TABLE recon_scans ADD COLUMN ${name} ${type}`)
       .run();
+  }
+
+  const domainUrlColumns = await d1
+    .prepare("PRAGMA table_info(domain_urls)")
+    .all<{ name: string }>();
+  const domainUrlAdditions = [
+    ["archive_first_seen_at", "INTEGER"],
+    ["archive_last_seen_at", "INTEGER"],
+  ] as const;
+  for (const [name, type] of domainUrlAdditions) {
+    if (domainUrlColumns.results.some((column) => column.name === name)) continue;
+    await d1.prepare(`ALTER TABLE domain_urls ADD COLUMN ${name} ${type}`).run();
   }
 
   // Older development builds retained full external redirect query strings.

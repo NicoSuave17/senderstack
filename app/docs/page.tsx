@@ -234,18 +234,26 @@ export default function ApiDocsPage() {
             <p>
               Run the normal domain scan first, then create a separate URL crawl.
               SenderStack recursively parses robots-declared and common sitemap
-              indexes, follows same-site HTML links and form actions, reads
-              canonicals, alternates, structured data, redirects, and public
-              framework route manifests, and verifies candidates over HTTPS.
+              indexes, checks standard sitemap and feed locations even when
+              robots.txt is missing, follows same-site HTML links and form
+              actions, and reads canonicals, pagination, structured data,
+              JavaScript imports and routes, service workers, public source maps,
+              framework manifests, and prior SenderStack crawl evidence. It also
+              uses one bounded query against the latest Common Crawl index and
+              Wayback evidence when the normal scan has none.
             </p>
             <CodeBlock value={CURL_URL_CRAWL} />
             <p className="docs-source-note">
               The crawler respects <code>robots.txt</code>, deduplicates query
               value variants into path templates, detects soft 404s, stores
-              first-seen, last-seen, and last-checked dates, and uses no paid
-              rendered-page provider. A completed status means the discovered
-              frontier was exhausted within the stated depth and page limits;
-              it is not proof that private or unlinked paths do not exist.
+              SenderStack first-seen/last-seen/last-checked dates separately from
+              public-archive capture dates, and uses no paid provider. Page
+              candidates are verified with public read-only HTTPS requests when
+              the page budget permits. API endpoint and dynamic route templates
+              are reported as static code evidence; SenderStack does not invoke
+              them, submit forms, or guess payloads. A completed status means the
+              discovered frontier was exhausted within the stated depth and page
+              limits; it is not proof that private or unlinked paths do not exist.
             </p>
           </section>
 

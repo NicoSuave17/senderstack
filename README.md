@@ -29,9 +29,12 @@ The scanner combines:
   shapes, and technology signals without retaining traffic or secret values;
 - public Wayback history, exact package-registry associations, and NVD leads for
   observed software versions;
-- a separate free deep URL inventory that recursively parses sitemap indexes,
-  follows same-site links, reads public route manifests, respects robots.txt,
-  detects soft 404s, and stores path state, provenance, crawl depth, and dates;
+- a separate free deep URL inventory that combines same-site links, standard and
+  declared sitemaps/feeds, JavaScript imports and static routes, framework and
+  web-app manifests, public source maps, service workers, prior crawls, and
+  bounded Wayback/Common Crawl evidence; verifies page candidates over HTTPS;
+  and stores page, API-endpoint, and dynamic-route evidence with provenance,
+  crawl depth, SenderStack dates, and separate archive-capture dates;
 - composite email/web/DNS/TLS/exposure grades, business-profile inference,
   infrastructure maturity, and scan-to-scan change detection; and
 - a durable learning queue for unknown DNS, script, header, and cookie
@@ -72,7 +75,9 @@ and types, never literal payload values, credentials, cookies, or examples.
 
 That section also contains the user-triggered deep URL inventory. It groups
 confirmed live pages, redirects, protected or blocked paths, archive-only
-paths, unverified discoveries, route patterns, and missing or failed checks.
+paths, unverified pages, dynamic route patterns, API endpoint evidence, and
+missing or failed checks. Each record explains how it was found; coverage shows
+the number of scripts, manifests, feeds, sitemaps, and archive queries processed.
 It is resumable and exportable as complete JSON or CSV. “Known sources
 exhausted” means the crawl processed its discovered frontier within the shown
 page and depth limits; it is not a claim that hidden routes do not exist.
@@ -124,10 +129,11 @@ Tests cover parsing, recursive SPF limits, staged reconnaissance, public-source
 fixtures, hostname-boundary rejection, evidence shape, private-network blocking,
 500-label coverage, website fingerprints, challenge-page suppression,
 cost-capped Spider construction, network-value redaction, nested sitemap and
-robots behavior, redirects, soft-404 and route-manifest discovery, JSON/CSV export
-completeness and escaping, account cryptography, dependency-aware stage scheduling, the OpenAPI
-contract, an MCP protocol handshake, production build output, and product
-metadata.
+robots behavior, missing-robots fallback, redirects, soft-404s, JavaScript and
+source-map routes, framework/web-app manifests, RSS/Atom/JSON feeds, bounded
+Wayback/Common Crawl parsing, JSON/CSV export completeness and escaping, account
+cryptography, dependency-aware stage scheduling, the OpenAPI contract, an MCP
+protocol handshake, production build output, and product metadata.
 
 ## Why scans are staged
 
@@ -191,6 +197,13 @@ POST /api/v1/url-crawls
 POST /api/v1/url-crawls/{crawlId}/advance
 GET  /api/v1/url-crawls/{crawlId}
 ```
+
+The crawl uses public read-only requests and no paid provider. When robots.txt
+is missing, empty rules allow the remaining public discovery sources to
+continue. Page candidates are verified when budget remains; API endpoints and
+dynamic route templates found in public client code are stored as unverified
+evidence and are never called. Public-archive capture dates remain distinct
+from the dates SenderStack first added and last checked a path.
 
 The included stdio MCP adapter at `integrations/mcp/server.mjs` exposes
 `scan_domain`, `get_scan`, `inventory_urls`, and `query_history` to Claude Code

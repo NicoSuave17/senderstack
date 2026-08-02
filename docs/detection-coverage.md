@@ -44,9 +44,10 @@ than a data-enrichment source.
 | HSTS preload API | Browser preload membership | 1 request |
 | SSL Labs public API | Cached certificate and TLS grade only; never starts a new scan | 1 cache-only request |
 | Public HTTPS site | Initial HTML, forms, headers, cookies, robots, sitemap, favicon, public paths, up to three representative same-site pages, bounded JavaScript dependency traversal, and public OpenAPI/Swagger documents | HTTPS only; 3 representative pages; 16 JS resources; 2 MB JS total; import depth 2; 6 API-document requests |
-| SenderStack deep URL inventory | Separate direct-HTTPS crawl of robots rules, recursively nested sitemap indexes, same-site links, form actions, canonical/alternate URLs, JSON-LD URLs, meta refreshes, redirects, and public framework route manifests | Free and user-triggered; robots-aware; 500 verified pages and depth 6 by default; 1,000 pages, depth 12, 50 sitemap documents, and 5,000 candidates maximum |
+| SenderStack deep URL inventory | Separate direct-HTTPS crawl combining same-site links, pagination, standard and declared sitemap/feed locations, form actions, canonical/alternate URLs, JSON-LD, redirects, JavaScript imports/static routes, service workers, public source maps, framework/web-app manifests, prior SenderStack paths, and bounded public-archive evidence | Free and user-triggered; robots-aware when rules exist; 500 verified pages and depth 6 by default; 1,000 pages, depth 12, 50 sitemap documents, and 5,000 inventory/frontier candidates maximum |
 | Spider.cloud `/v1/unblocker` | One JavaScript-rendered homepage only after direct access is classified as blocked; normalized browser network and request-shape evidence | Optional metered fallback; 1 page; 24-hour cache; 100 credits ($0.01) per run/page; no retry; authenticated daily quota |
-| Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
+| Wayback CDX | Historical URLs observed by the public archive | Normal scan: 200 collapsed URLs; deep inventory: one bounded 500-result query only when the normal scan has no archive evidence |
+| Common Crawl index | Historical same-site URLs from the latest public monthly index | Deep inventory only; catalog lookup plus one 500-result HTML/status-200 CDX query; failure does not fail the crawl |
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
 | NVD | CVE leads for evidence-backed software versions | 2 version queries |
 | SenderStack D1 history | First-party DNS answers, subdomains, analytics IDs, and technology adoption accumulated from SenderStack scans | Organic coverage only; no purchased passive dataset |
@@ -72,7 +73,7 @@ than a data-enrichment source.
 | Structured API surface | HTML forms plus AST analysis of `fetch`, Axios instances, XMLHttpRequest, GraphQL clients, WebSocket, server-sent events, source-map source, and public OpenAPI/Swagger JSON or YAML | Confirmed for published forms/schemas; strong for static calls; indicative for unattached endpoint strings |
 | Rendered network | Browser-observed public request URL templates, methods, response status/content type, resource type, header names, query names, and top-level body field names | Confirmed rendered-page observation; values and response bodies are discarded; one-page coverage only |
 | Representative pages | Homepage links and sitemap URLs are ranked for distinct pricing, authentication, product, solution, documentation, content, and company page templates | Confirmed static page evidence; same input/final-site hosts only; 3 additional pages |
-| Deep URL inventory | Dated paths classified as live, redirect, protected/blocked, historical-only, discovered, route pattern, not found, soft 404, or failed; every row retains sources and crawl depth | Confirmed after direct GET; strong/indicative while unverified; `complete` means the known frontier was exhausted within stated limits, never that every private or unlinked route is known |
+| Deep URL inventory | Dated pages, API endpoint evidence, and dynamic route patterns classified as live, redirect, protected/blocked, historical-only, discovered, not found, soft 404, or failed; every row retains all discovery sources and crawl depth, plus separate SenderStack and public-archive dates | Confirmed after direct page GET; strong/indicative while unverified; API and dynamic-route patterns are static evidence and are never invoked; `complete` means the known frontier was exhausted within stated limits, never that every private or unlinked route is known |
 | Shared provider registry | Signal-specific aliases across DNS, structured metadata, script URLs, JavaScript bodies, cookies, and embedded resources | Confidence is assigned per evidence clause; exact hostname boundaries are enforced |
 | Favicon hash | Local Shodan-compatible MurmurHash3 value | Confirmed local fingerprint; no paid reverse lookup |
 | Wayback | Public archive URLs and sensitive historical paths | Confirmed archive observation, not current exposure |
@@ -210,11 +211,19 @@ use.
 - Representative pages are selected deterministically from public homepage
   links and the root sitemap. They improve template diversity but are not a
   complete site crawl. The separate deep URL inventory broadens coverage with
-  sitemap recursion, breadth-first links, and route manifests, but it still
+  standard and declared sitemaps/feeds, breadth-first links, static JavaScript
+  and source-map routes, manifests, prior crawl evidence, and bounded public
+  archives. A missing robots.txt is treated as no published restriction and
+  does not disable these other sources. The inventory still
   cannot discover private, authenticated, role-gated, feature-flagged,
   geographically conditional, orphaned, or purely server-side routes. A source
   may also block direct HTTPS even when a browser can render it; the deep crawl
   does not spend Spider credits to bypass that block.
+- Public archives are incomplete historical indexes, not a live site map.
+  Archive-only candidates are queued at low priority and are current-state
+  checked only when the remaining page budget and robots rules permit. Common
+  Crawl and Wayback can rate-limit or be unavailable without invalidating
+  evidence collected from the target site itself.
 - OPENPGPKEY and arbitrary DKIM selectors cannot be enumerated from a domain
   alone.
 - GHunt depends on undocumented Google surfaces that can change, rate-limit, or

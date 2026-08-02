@@ -1,19 +1,35 @@
 import { DnsClient, mapWithConcurrency } from "@/lib/recon/dns";
 import { detectWebChallenge } from "@/lib/web/challenge";
 import {
+  discoverApiSurfaceFromHtml,
+  discoverApiSurfaceFromJavaScript,
+  discoverApiSurfaceFromSourceMap,
+} from "@/lib/recon/api-discovery";
+import type { ApiEndpointEvidence } from "@/lib/recon/types";
+import {
   decodeBody,
   safeFetchPublic,
   type PublicFetchResult,
 } from "@/lib/web/safe-fetch";
 import {
-  extractManifestRoutes,
+  extractFeedEvidence,
+  extractJavaScriptEvidence,
   extractPageEvidence,
+  extractSourceMapEvidence,
+  extractStructuredDocumentEvidence,
   isAllowedByRobots,
   normalizeInventoryUrl,
   parseRobotsDocument,
   parseSitemapDocument,
   redactRedirectUrl,
 } from "./discovery";
+import {
+  commonCrawlIndexQueryUrl,
+  latestCommonCrawlIndexUrl,
+  normalizeArchiveResourceUrl,
+  parseCommonCrawlIndex,
+  parseWaybackCdx,
+} from "./archive";
 import {
   claimUrlCrawlBatch,
   completeFrontierItem,
@@ -48,6 +64,7 @@ import {
 const BATCH_SIZE = 8;
 const BATCH_CONCURRENCY = 4;
 const MAX_HTML_BYTES = 1_500_000;
+const MAX_MACHINE_DOCUMENT_BYTES = 1_000_000;
 const MAX_SITEMAP_BYTES = 2_000_000;
 const MAX_SITEMAP_DOCUMENTS = 50;
 const MAX_URLS_PER_SITEMAP_DOCUMENT = 1_000;
@@ -160,20 +177,22 @@ async function processItem(
 ): Promise<ItemCounters> {
   const counters = zeroCounters();
   try {
-    if (item.kind === "page") {
+    if (item.kind !== "robots" && item.kind !== "baseline" && item.kind !== "archive") {
       const rules = parseSessionRobots(session);
-      if (!isAllowedByRobots(item.url, rules)) {
-        await saveVerifiedUrl(session, item, {
-          canonicalUrl: null,
-          confidence: "confirmed",
-          contentType: null,
-          depth: item.depth,
-          redirectUrl: null,
-          state: "robots-blocked",
-          statusCode: null,
-          title: null,
-          url: item.url,
-        });
+      if (isSessionUrl(session, item.url) && !isAllowedByRobots(item.url, rules)) {
+        if (item.kind === "page") {
+          await saveVerifiedUrl(session, item, {
+            canonicalUrl: null,
+            confidence: "confirmed",
+            contentType: null,
+            depth: item.depth,
+            redirectUrl: null,
+            state: "robots-blocked",
+            statusCode: null,
+            title: null,
+            url: item.url,
+          });
+        }
         counters.blocked += 1;
         await completeFrontierItem(item, null);
         return counters;
@@ -189,13 +208,21 @@ async function processItem(
     }
 
     const fetched = await fetchCrawlResource(item, context);
-    if (item.kind === "robots") {
+    if (item.kind === "archive") {
+      await processArchive(session, item, fetched);
+    } else if (item.kind === "robots") {
       await processRobots(session, item, fetched);
     } else if (item.kind === "baseline") {
       await processBaseline(session, item, fetched);
     } else if (item.kind === "sitemap") {
       counters.sitemaps += 1;
       await processSitemap(session, item, fetched);
+    } else if (item.kind === "feed") {
+      await processFeed(session, item, fetched);
+    } else if (item.kind === "javascript") {
+      await processJavaScript(session, item, fetched);
+    } else if (item.kind === "source-map") {
+      await processSourceMap(session, item, fetched);
     } else if (item.kind === "manifest") {
       await processManifest(session, item, fetched);
     } else {
@@ -239,14 +266,72 @@ async function fetchCrawlResource(
       accept:
         item.kind === "page" || item.kind === "baseline"
           ? "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5"
-          : "application/xml,text/xml,text/plain,application/javascript,application/json;q=0.9,*/*;q=0.5",
+          : item.kind === "javascript"
+            ? "application/javascript,text/javascript,*/*;q=0.2"
+            : item.kind === "feed"
+              ? "application/atom+xml,application/rss+xml,application/feed+json,application/xml,text/xml,*/*;q=0.2"
+              : "application/xml,text/xml,text/plain,application/javascript,application/json;q=0.9,*/*;q=0.5",
       "user-agent": "SenderStackBot/1.0 (+public URL inventory)",
     },
-    maxBytes: item.kind === "sitemap" ? MAX_SITEMAP_BYTES : MAX_HTML_BYTES,
+    maxBytes:
+      item.kind === "sitemap" || item.kind === "archive"
+        ? MAX_SITEMAP_BYTES
+        : item.kind === "page" || item.kind === "baseline"
+          ? MAX_HTML_BYTES
+          : MAX_MACHINE_DOCUMENT_BYTES,
     maxRedirects: 5,
     resolveAddresses: context.resolveAddresses,
     timeoutMs: 8_000,
   });
+}
+
+async function processArchive(
+  session: UrlCrawlSessionRow,
+  item: UrlFrontierRow,
+  fetched: PublicFetchResult,
+): Promise<void> {
+  if (fetched.statusCode < 200 || fetched.statusCode >= 300) return;
+  const body = decodeBody(fetched.body);
+  const approvedUrl = normalizeArchiveResourceUrl(fetched.finalUrl);
+  if (!approvedUrl) return;
+  const url = new URL(approvedUrl);
+  if (url.hostname === "index.commoncrawl.org" && url.pathname === "/collinfo.json") {
+    const cdxApi = latestCommonCrawlIndexUrl(body);
+    const queryUrl = cdxApi ? commonCrawlIndexQueryUrl(cdxApi, session.domain) : null;
+    if (!queryUrl) return;
+    await saveDiscoveries(session, [{
+      confidence: "strong",
+      depth: item.depth + 1,
+      discoveredFrom: item.url,
+      inventory: false,
+      kind: "archive",
+      priority: 7,
+      queue: true,
+      source: "common-crawl",
+      url: queryUrl,
+    }]);
+    return;
+  }
+  const observations = url.hostname === "web.archive.org"
+    ? parseWaybackCdx(body, session.domain, parseSessionHosts(session))
+    : parseCommonCrawlIndex(body, session.domain, parseSessionHosts(session));
+  await saveDiscoveries(
+    session,
+    observations.map((observation): StoredUrlDiscovery => ({
+      archiveFirstSeenAt: observation.firstSeenAt,
+      archiveLastSeenAt: observation.lastSeenAt,
+      confidence: "indicative",
+      depth: 0,
+      discoveredFrom: item.url,
+      historical: true,
+      kind: "page",
+      priority: 80,
+      queue: true,
+      source: observation.source,
+      state: "historical-only",
+      url: observation.url,
+    })),
+  );
 }
 
 async function processRobots(
@@ -371,11 +456,84 @@ async function processManifest(
   fetched: PublicFetchResult,
 ): Promise<void> {
   if (fetched.statusCode < 200 || fetched.statusCode >= 300) return;
-  const discoveries = extractManifestRoutes(
-    decodeBody(fetched.body),
-    fetched.finalUrl,
-    parseSessionHosts(session),
+  const body = decodeBody(fetched.body);
+  if (looksLikeHtmlDocument(fetched, body)) return;
+  const hosts = parseSessionHosts(session);
+  const discoveries = extractStructuredDocumentEvidence(body, fetched.finalUrl, hosts);
+  await savePageDiscoveries(session, item, discoveries);
+}
+
+async function processFeed(
+  session: UrlCrawlSessionRow,
+  item: UrlFrontierRow,
+  fetched: PublicFetchResult,
+): Promise<void> {
+  if (fetched.statusCode < 200 || fetched.statusCode >= 300) return;
+  const body = decodeBody(fetched.body);
+  const contentType = fetched.headers.get("content-type") ?? "";
+  if (
+    looksLikeHtmlDocument(fetched, body) ||
+    (!/(?:atom|feed\+json|json|rss|xml)/i.test(contentType) &&
+      !/^\s*(?:<\?xml[\s\S]{0,200})?<(?:feed|rss)\b/i.test(body) &&
+      !/^\s*\{/.test(body))
+  ) {
+    return;
+  }
+  await savePageDiscoveries(
+    session,
+    item,
+    extractFeedEvidence(
+      body,
+      fetched.finalUrl,
+      parseSessionHosts(session),
+    ),
   );
+}
+
+async function processJavaScript(
+  session: UrlCrawlSessionRow,
+  item: UrlFrontierRow,
+  fetched: PublicFetchResult,
+): Promise<void> {
+  if (fetched.statusCode < 200 || fetched.statusCode >= 300) return;
+  const body = decodeBody(fetched.body);
+  if (looksLikeHtmlDocument(fetched, body)) return;
+  const pageUrl = `https://${session.domain}/`;
+  const discoveries = [
+    ...extractJavaScriptEvidence(body, fetched.finalUrl, parseSessionHosts(session)),
+    ...apiDiscoveries(
+      discoverApiSurfaceFromJavaScript(body.slice(0, 350_000), {
+        domain: session.domain,
+        observedAt: new Date().toISOString(),
+        pageUrl,
+        sourceType: "javascript",
+        sourceUrl: fetched.finalUrl,
+      }),
+    ),
+  ];
+  await savePageDiscoveries(session, item, discoveries);
+}
+
+async function processSourceMap(
+  session: UrlCrawlSessionRow,
+  item: UrlFrontierRow,
+  fetched: PublicFetchResult,
+): Promise<void> {
+  if (fetched.statusCode < 200 || fetched.statusCode >= 300) return;
+  const body = decodeBody(fetched.body);
+  if (looksLikeHtmlDocument(fetched, body) || !/^\s*\{/.test(body)) return;
+  const pageUrl = `https://${session.domain}/`;
+  const discoveries = [
+    ...extractSourceMapEvidence(body, fetched.finalUrl, parseSessionHosts(session)),
+    ...apiDiscoveries(
+      discoverApiSurfaceFromSourceMap(body.slice(0, 750_000), {
+        domain: session.domain,
+        observedAt: new Date().toISOString(),
+        pageUrl,
+        sourceMapUrl: fetched.finalUrl,
+      }),
+    ),
+  ];
   await savePageDiscoveries(session, item, discoveries);
 }
 
@@ -395,6 +553,17 @@ async function processPage(
   const evidence = html
     ? extractPageEvidence(body, fetched.finalUrl, parseSessionHosts(session))
     : { canonicalUrl: null, discoveries: [], title: null };
+  if (html) {
+    evidence.discoveries.push(
+      ...apiDiscoveries(
+        discoverApiSurfaceFromHtml(body.slice(0, 750_000), {
+          domain: session.domain,
+          observedAt: new Date().toISOString(),
+          pageUrl: fetched.finalUrl,
+        }),
+      ),
+    );
+  }
   const baseline = parseSessionBaseline(session);
   const state = await classifyPage(fetched, body, evidence.title, baseline, challenge.detected);
   const redirectUrl = fetched.redirects.length > 0
@@ -505,6 +674,31 @@ function safeRobotsCheck(url: string, rules: ReturnType<typeof parseSessionRobot
   } catch {
     return false;
   }
+}
+
+function apiDiscoveries(endpoints: ApiEndpointEvidence[]): DiscoveredUrl[] {
+  return endpoints
+    .filter((endpoint) => endpoint.firstParty && endpoint.protocol === "http")
+    .map((endpoint): DiscoveredUrl => ({
+      confidence: endpoint.confidence,
+      kind: "route-pattern",
+      source: "api-surface",
+      url: endpoint.urlTemplate,
+    }));
+}
+
+function isSessionUrl(session: UrlCrawlSessionRow, value: string): boolean {
+  try {
+    return parseSessionHosts(session).includes(new URL(value).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function looksLikeHtmlDocument(fetched: PublicFetchResult, body: string): boolean {
+  return /(?:text\/html|application\/xhtml\+xml)/i.test(
+    fetched.headers.get("content-type") ?? "",
+  ) || /^\s*(?:<!doctype\s+html|<html\b)/i.test(body);
 }
 
 function zeroCounters(): ItemCounters {

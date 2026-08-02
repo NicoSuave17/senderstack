@@ -7,6 +7,11 @@ import {
   normalizedPath,
   redactRedirectUrl,
 } from "./discovery";
+import {
+  buildWaybackCdxUrl,
+  commonCrawlCatalogUrl,
+  normalizeArchiveResourceUrl,
+} from "./archive";
 import type {
   RobotsRule,
   Soft404Baseline,
@@ -79,6 +84,8 @@ export type UrlFrontierRow = {
 };
 
 type DomainUrlRow = {
+  archive_first_seen_at: number | null;
+  archive_last_seen_at: number | null;
   canonical_url: string | null;
   confidence: UrlConfidence;
   content_type: string | null;
@@ -97,7 +104,26 @@ type DomainUrlRow = {
   url: string;
 };
 
+type PreviousDomainUrlRow = Pick<
+  DomainUrlRow,
+  "crawl_depth" | "discovery_sources_json" | "historical" | "state" | "url"
+>;
+
+type ProcessedFrontierKindRow = {
+  kind: UrlFrontierKind;
+  processed: number;
+};
+
+type FrontierIdentityRow = Pick<UrlFrontierRow, "kind" | "url">;
+
+type DiscoverySourceCountRow = {
+  count: number;
+  source: UrlDiscoverySource;
+};
+
 export type StoredUrlDiscovery = {
+  archiveFirstSeenAt?: number | null;
+  archiveLastSeenAt?: number | null;
   confidence: UrlConfidence;
   depth: number;
   discoveredFrom: string | null;
@@ -222,7 +248,16 @@ export async function startUrlCrawl(
       source: "homepage",
       url: `${baseUrl}senderstack-not-found-${baselineHash}.html`,
     },
-    ...["sitemap.xml", "sitemap_index.xml", "sitemap-index.xml"].map(
+    ...[
+      "sitemap.xml",
+      "sitemap_index.xml",
+      "sitemap-index.xml",
+      "sitemap.xml.gz",
+      "wp-sitemap.xml",
+      "sitemap/sitemap.xml",
+      "sitemaps/sitemap.xml",
+      "news-sitemap.xml",
+    ].map(
       (path, index): StoredUrlDiscovery => ({
         confidence: "indicative",
         depth: 0,
@@ -231,7 +266,7 @@ export async function startUrlCrawl(
         kind: "sitemap",
         priority: 2 + index,
         queue: true,
-        source: "scan-sitemap",
+        source: "standard-sitemap",
         url: `${baseUrl}${path}`,
       }),
     ),
@@ -245,10 +280,74 @@ export async function startUrlCrawl(
       source: "homepage",
       url: baseUrl,
     },
+    ...["feed/", "rss.xml", "feed.xml", "atom.xml"].map(
+      (path, index): StoredUrlDiscovery => ({
+        confidence: "indicative",
+        depth: 0,
+        discoveredFrom: baseUrl,
+        inventory: false,
+        kind: "feed",
+        priority: 30 + index,
+        queue: true,
+        source: "feed",
+        url: `${baseUrl}${path}`,
+      }),
+    ),
+    ...["manifest.json", "site.webmanifest", "manifest.webmanifest"].map(
+      (path, index): StoredUrlDiscovery => ({
+        confidence: "indicative",
+        depth: 0,
+        discoveredFrom: baseUrl,
+        inventory: false,
+        kind: "manifest",
+        priority: 34 + index,
+        queue: true,
+        source: "web-app-manifest",
+        url: `${baseUrl}${path}`,
+      }),
+    ),
+    ...["service-worker.js", "sw.js"].map(
+      (path, index): StoredUrlDiscovery => ({
+        confidence: "indicative",
+        depth: 0,
+        discoveredFrom: baseUrl,
+        inventory: false,
+        kind: "javascript",
+        priority: 37 + index,
+        queue: true,
+        source: "service-worker",
+        url: `${baseUrl}${path}`,
+      }),
+    ),
+    {
+      confidence: "strong",
+      depth: 0,
+      discoveredFrom: null,
+      inventory: false,
+      kind: "archive",
+      priority: 6,
+      queue: true,
+      source: "common-crawl",
+      url: commonCrawlCatalogUrl(),
+    },
   ];
 
   const prior = parseJson<ReconResult | null>(domainRow.latest_result_json, null);
   const priorWeb = prior?.publicIntelligence?.web;
+  const priorHistorical = prior?.publicIntelligence?.historicalUrls ?? [];
+  if (priorHistorical.length === 0) {
+    internalSeeds.push({
+      confidence: "strong",
+      depth: 0,
+      discoveredFrom: null,
+      inventory: false,
+      kind: "archive",
+      priority: 6,
+      queue: true,
+      source: "wayback-cdx",
+      url: buildWaybackCdxUrl(domain),
+    });
+  }
   const scanSeeds: StoredUrlDiscovery[] = [
     ...(priorWeb?.sitemapUrls ?? []).map(
       (url): StoredUrlDiscovery => ({
@@ -274,24 +373,70 @@ export async function startUrlCrawl(
         url,
       }),
     ),
+    ...(priorWeb?.scriptSources ?? []).map(
+      (url): StoredUrlDiscovery => ({
+        confidence: "confirmed",
+        depth: 1,
+        discoveredFrom: baseUrl,
+        inventory: false,
+        kind: "javascript",
+        priority: 8,
+        queue: true,
+        source: "javascript-bundle",
+        url,
+      }),
+    ),
+    ...apiSurfaceSeeds(priorWeb, baseUrl),
   ];
-  const historical = (prior?.publicIntelligence?.historicalUrls ?? []).map(
+  const historical = priorHistorical.map(
     (item): StoredUrlDiscovery => ({
+      archiveFirstSeenAt: parseIsoTimestamp(item.firstSeen),
+      archiveLastSeenAt: parseIsoTimestamp(item.lastSeen),
       confidence: "indicative",
       depth: 0,
       discoveredFrom: null,
       historical: true,
       kind: "page",
       priority: 100,
-      queue: false,
-      source: "public-archive",
+      queue: true,
+      source: "wayback-cdx",
       state: "historical-only",
       url: item.url,
     }),
   );
+  const previousRows = await d1
+    .prepare(
+      `
+        SELECT url, state, discovery_sources_json, historical, crawl_depth
+        FROM domain_urls
+        WHERE domain_id = ?1
+        ORDER BY last_seen_at DESC
+        LIMIT 1000
+      `,
+    )
+    .bind(domainRow.id)
+    .all<PreviousDomainUrlRow>();
+  const previous = previousRows.results.map(
+    (item): StoredUrlDiscovery => {
+      const sources = parseJson<UrlDiscoverySource[]>(item.discovery_sources_json, []);
+      const patternOnly = item.state === "route-pattern" || sources.includes("api-surface");
+      return {
+        confidence: "strong",
+        depth: Math.min(item.crawl_depth, 1),
+        discoveredFrom: null,
+        historical: Boolean(item.historical),
+        kind: patternOnly ? "route-pattern" : "page",
+        priority: 14,
+        queue: !patternOnly,
+        source: "previous-crawl",
+        state: patternOnly ? "route-pattern" : "discovered",
+        url: item.url,
+      };
+    },
+  );
   await saveDiscoveries(
     await getUrlCrawlSession(crawlId, principal),
-    [...internalSeeds, ...scanSeeds, ...historical],
+    [...internalSeeds, ...scanSeeds, ...historical, ...previous],
   );
   await refreshDiscoveredCount(crawlId);
   return readUrlInventory(crawlId, principal);
@@ -327,12 +472,13 @@ export async function readUrlInventory(
 ): Promise<UrlInventoryResponse> {
   const session = await getUrlCrawlSession(crawlId, principal);
   const d1 = getD1();
-  const [recordsResult, frontier] = await Promise.all([
+  const [recordsResult, frontier, processedKinds, sourceCounts] = await Promise.all([
     d1
       .prepare(
         `
           SELECT
             url, normalized_path, state, status_code, content_type, title,
+            archive_first_seen_at, archive_last_seen_at,
             canonical_url, redirect_url, discovery_sources_json,
             discovered_from, crawl_depth, confidence, historical,
             first_seen_at, last_seen_at, last_checked_at
@@ -357,11 +503,39 @@ export async function readUrlInventory(
       )
       .bind(crawlId)
       .first<{ count: number }>(),
+    d1
+      .prepare(
+        `
+          SELECT kind, COUNT(*) AS processed
+          FROM url_crawl_frontier
+          WHERE crawl_id = ?1 AND status IN ('done', 'error')
+          GROUP BY kind
+        `,
+      )
+      .bind(crawlId)
+      .all<ProcessedFrontierKindRow>(),
+    d1
+      .prepare(
+        `
+          SELECT source.value AS source, COUNT(DISTINCT domain_urls.url_hash) AS count
+          FROM domain_urls, json_each(domain_urls.discovery_sources_json) AS source
+          WHERE domain_urls.domain_id = ?1
+          GROUP BY source.value
+        `,
+      )
+      .bind(session.domain_id)
+      .all<DiscoverySourceCountRow>(),
   ]);
   const frontierRemaining = frontier?.count ?? 0;
+  const records = recordsResult.results.map(toRecord);
   return {
-    coverage: toCoverage(session, frontierRemaining),
-    records: recordsResult.results.map(toRecord),
+    coverage: toCoverage(
+      session,
+      frontierRemaining,
+      processedKinds.results,
+      sourceCounts.results,
+    ),
+    records,
     session: toSession(session),
   };
 }
@@ -448,7 +622,9 @@ export async function saveDiscoveries(
   const allowedHosts = parseJson<string[]>(session.allowed_hosts_json, []);
   const unique = new Map<string, StoredUrlDiscovery>();
   for (const discovery of discoveries) {
-    const normalized = normalizeInventoryUrl(discovery.url, `https://${session.domain}/`, allowedHosts);
+    const normalized = discovery.kind === "archive"
+      ? normalizeArchiveResourceUrl(discovery.url)
+      : normalizeInventoryUrl(discovery.url, `https://${session.domain}/`, allowedHosts);
     if (!normalized) continue;
     const key = `${discovery.source}:${discovery.kind}:${inventoryUrlIdentity(normalized)}`;
     const previous = unique.get(key);
@@ -460,26 +636,60 @@ export async function saveDiscoveries(
   }
   if (unique.size === 0) return 0;
   const now = Date.now();
-  const currentInventory = await getD1()
-    .prepare("SELECT COUNT(*) AS count FROM domain_urls WHERE domain_id = ?1")
-    .bind(session.domain_id)
-    .first<{ count: number }>();
+  const [currentInventory, currentFrontier] = await Promise.all([
+    getD1()
+      .prepare("SELECT url FROM domain_urls WHERE domain_id = ?1 LIMIT 5000")
+      .bind(session.domain_id)
+      .all<{ url: string }>(),
+    getD1()
+      .prepare("SELECT url, kind FROM url_crawl_frontier WHERE crawl_id = ?1 LIMIT 5000")
+      .bind(session.id)
+      .all<FrontierIdentityRow>(),
+  ]);
   const candidateCap = Math.min(5_000, session.max_pages * 5);
   const remainingInventory = Math.max(
     0,
-    candidateCap - (currentInventory?.count ?? 0),
+    candidateCap - currentInventory.results.length,
+  );
+  const existingInventoryUrls = new Set(
+    currentInventory.results.map((item) => inventoryUrlIdentity(item.url)),
   );
   let inventorySlotsUsed = 0;
   const acceptedInventoryUrls = new Set<string>();
-  const accepted = [...unique.values()].filter((item) => {
-    if (item.inventory === false) return true;
-    const identity = inventoryUrlIdentity(item.url);
-    if (acceptedInventoryUrls.has(identity)) return true;
-    if (inventorySlotsUsed >= remainingInventory) return false;
-    inventorySlotsUsed += 1;
-    acceptedInventoryUrls.add(identity);
-    return true;
-  });
+  const frontierCap = Math.min(5_000, session.max_pages * 5);
+  let remainingFrontier = Math.max(0, frontierCap - currentFrontier.results.length);
+  const existingFrontierUrls = new Set(
+    currentFrontier.results.map(
+      (item) => `${item.kind}:${inventoryUrlIdentity(item.url)}`,
+    ),
+  );
+  const acceptedFrontierUrls = new Set<string>();
+  const accepted: StoredUrlDiscovery[] = [];
+  for (const item of unique.values()) {
+    if (item.inventory !== false) {
+      const identity = inventoryUrlIdentity(item.url);
+      if (!acceptedInventoryUrls.has(identity) && !existingInventoryUrls.has(identity)) {
+        if (inventorySlotsUsed >= remainingInventory) continue;
+        inventorySlotsUsed += 1;
+        acceptedInventoryUrls.add(identity);
+      }
+    }
+    let queue = item.queue;
+    if (queue && item.kind !== "route-pattern") {
+      const frontierIdentity = `${item.kind}:${inventoryUrlIdentity(item.url)}`;
+      if (
+        !acceptedFrontierUrls.has(frontierIdentity) &&
+        !existingFrontierUrls.has(frontierIdentity)
+      ) {
+        if (remainingFrontier <= 0) queue = false;
+        else {
+          remainingFrontier -= 1;
+          acceptedFrontierUrls.add(frontierIdentity);
+        }
+      }
+    }
+    accepted.push({ ...item, queue });
+  }
   const prepared = await Promise.all(
     accepted.map(async (item) => ({
       ...item,
@@ -499,8 +709,9 @@ export async function saveDiscoveries(
                 domain_id, url_hash, url, normalized_path, state,
                 discovery_sources_json, discovered_from, crawl_depth,
                 confidence, historical, first_seen_at, last_seen_at,
-                last_checked_at, last_crawl_id
-              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, NULL, ?12)
+                last_checked_at, last_crawl_id, archive_first_seen_at,
+                archive_last_seen_at
+              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, NULL, ?12, ?13, ?14)
               ON CONFLICT(domain_id, url_hash) DO UPDATE SET
                 state = CASE
                   WHEN excluded.state = 'discovered' AND domain_urls.state NOT IN ('historical-only', 'route-pattern')
@@ -523,6 +734,16 @@ export async function saveDiscoveries(
                   ELSE 'indicative'
                 END,
                 historical = MAX(domain_urls.historical, excluded.historical),
+                archive_first_seen_at = CASE
+                  WHEN domain_urls.archive_first_seen_at IS NULL THEN excluded.archive_first_seen_at
+                  WHEN excluded.archive_first_seen_at IS NULL THEN domain_urls.archive_first_seen_at
+                  ELSE MIN(domain_urls.archive_first_seen_at, excluded.archive_first_seen_at)
+                END,
+                archive_last_seen_at = CASE
+                  WHEN domain_urls.archive_last_seen_at IS NULL THEN excluded.archive_last_seen_at
+                  WHEN excluded.archive_last_seen_at IS NULL THEN domain_urls.archive_last_seen_at
+                  ELSE MAX(domain_urls.archive_last_seen_at, excluded.archive_last_seen_at)
+                END,
                 last_seen_at = excluded.last_seen_at,
                 last_crawl_id = excluded.last_crawl_id
             `,
@@ -540,6 +761,8 @@ export async function saveDiscoveries(
             item.historical ? 1 : 0,
             now,
             session.id,
+            item.archiveFirstSeenAt ?? null,
+            item.archiveLastSeenAt ?? null,
           ),
       );
     }
@@ -597,8 +820,8 @@ export async function saveVerifiedUrl(
           content_type, title, canonical_url, redirect_url,
           discovery_sources_json, discovered_from, crawl_depth, confidence,
           historical, first_seen_at, last_seen_at, last_checked_at,
-          last_crawl_id
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?15, ?16)
+          last_crawl_id, archive_first_seen_at, archive_last_seen_at
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?15, ?15, ?16, NULL, NULL)
         ON CONFLICT(domain_id, url_hash) DO UPDATE SET
           state = excluded.state,
           status_code = excluded.status_code,
@@ -862,29 +1085,47 @@ function toSession(row: UrlCrawlSessionRow): UrlCrawlSession {
 function toCoverage(
   row: UrlCrawlSessionRow,
   frontierRemaining: number,
+  processedKinds: ProcessedFrontierKindRow[],
+  sourceCounts: DiscoverySourceCountRow[],
 ): UrlCrawlCoverage {
+  const processed = new Map(
+    processedKinds.map((item) => [item.kind, Number(item.processed) || 0]),
+  );
+  const discoverySourceCounts: Partial<Record<UrlDiscoverySource, number>> = {};
+  for (const item of sourceCounts) {
+    discoverySourceCounts[item.source] = Number(item.count) || 0;
+  }
   return {
+    archiveQueriesProcessed: processed.get("archive") ?? 0,
     blockedCount: row.blocked_count,
+    discoverySourceCounts,
     errorCount: row.error_count,
     exhaustive: false,
+    feedDocumentsProcessed: processed.get("feed") ?? 0,
     frontierRemaining,
     limitReason: row.limit_reason,
     maxDepth: row.max_depth,
     maxPages: row.max_pages,
     pagesProcessed: row.pages_processed,
+    scriptDocumentsProcessed:
+      (processed.get("javascript") ?? 0) + (processed.get("source-map") ?? 0),
     sitemapDocumentsProcessed: row.sitemap_documents_processed,
+    structuredDocumentsProcessed: processed.get("manifest") ?? 0,
     sourceExhausted: row.status === "complete" && frontierRemaining === 0,
     urlsDiscovered: row.urls_discovered,
   };
 }
 
 function toRecord(row: DomainUrlRow): UrlInventoryRecord {
+  const discoverySources = parseJson<UrlDiscoverySource[]>(row.discovery_sources_json, []);
   return {
+    archiveFirstSeenAt: toIso(row.archive_first_seen_at),
+    archiveLastSeenAt: toIso(row.archive_last_seen_at),
     canonicalUrl: row.canonical_url,
     confidence: row.confidence,
     contentType: row.content_type,
     crawlDepth: row.crawl_depth,
-    discoverySources: parseJson<UrlDiscoverySource[]>(row.discovery_sources_json, []),
+    discoverySources,
     discoveredFrom: row.discovered_from,
     firstSeenAt: toIso(row.first_seen_at) as string,
     historical: Boolean(row.historical),
@@ -892,11 +1133,49 @@ function toRecord(row: DomainUrlRow): UrlInventoryRecord {
     lastSeenAt: toIso(row.last_seen_at) as string,
     normalizedPath: row.normalized_path,
     redirectUrl: row.redirect_url ? redactRedirectUrl(row.redirect_url) : null,
+    resourceType: discoverySources.includes("api-surface")
+      ? "api-endpoint"
+      : row.state === "route-pattern"
+        ? "route-pattern"
+        : "page",
     state: row.state,
     statusCode: row.status_code,
     title: row.title,
     url: row.url,
   };
+}
+
+function apiSurfaceSeeds(
+  web: ReconResult["publicIntelligence"]["web"] | undefined,
+  baseUrl: string,
+): StoredUrlDiscovery[] {
+  if (!web) return [];
+  const templates = new Set<string>([
+    ...(web.apiSurface ?? [])
+      .filter((endpoint) => endpoint.firstParty && endpoint.protocol === "http")
+      .map((endpoint) => endpoint.urlTemplate),
+    ...web.apiEndpoints,
+    ...(web.networkRequests ?? [])
+      .filter((request) => request.firstParty)
+      .map((request) => request.urlTemplate),
+  ]);
+  return [...templates].map((url): StoredUrlDiscovery => ({
+    confidence: "strong",
+    depth: 0,
+    discoveredFrom: baseUrl,
+    kind: "route-pattern",
+    priority: 70,
+    queue: false,
+    source: "api-surface",
+    state: "route-pattern",
+    url,
+  }));
+}
+
+function parseIsoTimestamp(value: string | null): number | null {
+  if (!value) return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
 function chunks<T>(values: T[], size: number): T[][] {

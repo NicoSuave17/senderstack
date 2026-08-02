@@ -9,24 +9,47 @@ export type UrlCrawlStatus =
   | "limit-reached"
   | "running";
 
-export type UrlFrontierKind = "baseline" | "manifest" | "page" | "robots" | "sitemap";
+export type UrlFrontierKind =
+  | "archive"
+  | "baseline"
+  | "feed"
+  | "javascript"
+  | "manifest"
+  | "page"
+  | "robots"
+  | "sitemap"
+  | "source-map";
 
 export type UrlDiscoverySource =
   | "alternate"
+  | "api-surface"
   | "canonical"
+  | "common-crawl"
   | "crawl-link"
+  | "feed"
   | "form-action"
   | "framework-manifest"
   | "homepage"
+  | "html-sitemap"
+  | "javascript-bundle"
+  | "javascript-import"
+  | "javascript-route"
   | "json-ld"
   | "meta-refresh"
+  | "pagination"
+  | "previous-crawl"
   | "public-archive"
   | "redirect"
   | "robots-path"
   | "robots-sitemap"
   | "scan-page"
   | "scan-sitemap"
-  | "sitemap";
+  | "service-worker"
+  | "sitemap"
+  | "source-map"
+  | "standard-sitemap"
+  | "wayback-cdx"
+  | "web-app-manifest";
 
 export type UrlInventoryState =
   | "auth-required"
@@ -56,6 +79,8 @@ export type Soft404Baseline = {
 };
 
 export type UrlInventoryRecord = {
+  archiveFirstSeenAt: string | null;
+  archiveLastSeenAt: string | null;
   canonicalUrl: string | null;
   confidence: UrlConfidence;
   contentType: string | null;
@@ -68,6 +93,7 @@ export type UrlInventoryRecord = {
   lastSeenAt: string;
   normalizedPath: string;
   redirectUrl: string | null;
+  resourceType: "api-endpoint" | "page" | "route-pattern";
   state: UrlInventoryState;
   statusCode: number | null;
   title: string | null;
@@ -75,15 +101,20 @@ export type UrlInventoryRecord = {
 };
 
 export type UrlCrawlCoverage = {
+  archiveQueriesProcessed: number;
   blockedCount: number;
+  discoverySourceCounts: Partial<Record<UrlDiscoverySource, number>>;
   errorCount: number;
   exhaustive: false;
+  feedDocumentsProcessed: number;
   frontierRemaining: number;
   limitReason: string | null;
   maxDepth: number;
   maxPages: number;
   pagesProcessed: number;
+  scriptDocumentsProcessed: number;
   sitemapDocumentsProcessed: number;
+  structuredDocumentsProcessed: number;
   sourceExhausted: boolean;
   urlsDiscovered: number;
 };

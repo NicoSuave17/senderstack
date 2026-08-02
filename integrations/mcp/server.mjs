@@ -119,7 +119,7 @@ server.registerTool(
   {
     title: "Inventory website URLs",
     description:
-      "Build or resume a robots-aware deep inventory of public website paths from sitemaps, links, redirects, structured data, and route manifests. The standard domain scan must be completed first.",
+      "Build or resume a robots-aware deep inventory of public pages, API endpoint evidence, and dynamic route patterns from links, standard sitemap/feed locations, JavaScript, framework files, prior crawls, and bounded public archives. API evidence is not invoked. The standard domain scan must be completed first.",
     inputSchema: {
       domain: z.string().min(1).max(253),
       maxDepth: z.number().int().min(1).max(12).default(6),

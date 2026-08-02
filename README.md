@@ -29,6 +29,9 @@ The scanner combines:
   shapes, and technology signals without retaining traffic or secret values;
 - public Wayback history, exact package-registry associations, and NVD leads for
   observed software versions;
+- a separate free deep URL inventory that recursively parses sitemap indexes,
+  follows same-site links, reads public route manifests, respects robots.txt,
+  detects soft 404s, and stores path state, provenance, crawl depth, and dates;
 - composite email/web/DNS/TLS/exposure grades, business-profile inference,
   infrastructure maturity, and scan-to-scan change detection; and
 - a durable learning queue for unknown DNS, script, header, and cookie
@@ -66,6 +69,13 @@ operation can show its method, protocol, first/third-party classification,
 redacted request and response field shapes, authentication hints, source
 location, confidence, and first/last-seen dates. SenderStack stores field names
 and types, never literal payload values, credentials, cookies, or examples.
+
+That section also contains the user-triggered deep URL inventory. It groups
+confirmed live pages, redirects, protected or blocked paths, archive-only
+paths, unverified discoveries, route patterns, and missing or failed checks.
+It is resumable and exportable as complete JSON or CSV. “Known sources
+exhausted” means the crawl processed its discovered frontier within the shown
+page and depth limits; it is not a claim that hidden routes do not exist.
 
 Provider evidence can also include structured public configuration details. For
 example, a PostHog bundle finding can show observed collection hosts, capture
@@ -113,7 +123,8 @@ npm run types
 Tests cover parsing, recursive SPF limits, staged reconnaissance, public-source
 fixtures, hostname-boundary rejection, evidence shape, private-network blocking,
 500-label coverage, website fingerprints, challenge-page suppression,
-cost-capped Spider construction, network-value redaction, JSON/CSV export
+cost-capped Spider construction, network-value redaction, nested sitemap and
+robots behavior, redirects, soft-404 and route-manifest discovery, JSON/CSV export
 completeness and escaping, account cryptography, dependency-aware stage scheduling, the OpenAPI
 contract, an MCP protocol handshake, production build output, and product
 metadata.
@@ -172,9 +183,18 @@ GET  /api/v1/scans/{scanId}
 `GET /api/v1/history` queries the first-party domain, hostname, analytics-ID,
 technology, and saved change indexes.
 
+Deep URL inventory is a separate resumable API flow after the normal domain
+scan has attached the domain to the account:
+
+```text
+POST /api/v1/url-crawls
+POST /api/v1/url-crawls/{crawlId}/advance
+GET  /api/v1/url-crawls/{crawlId}
+```
+
 The included stdio MCP adapter at `integrations/mcp/server.mjs` exposes
-`scan_domain`, `get_scan`, and `query_history` to Claude Code and Codex. GHunt
-email lookup remains device-local in the browser.
+`scan_domain`, `get_scan`, `inventory_urls`, and `query_history` to Claude Code
+and Codex. GHunt email lookup remains device-local in the browser.
 
 The browser routes remain anonymous only on localhost. In production, GitHub
 sessions are required and inventory is filtered through `user_domains`.
@@ -195,6 +215,8 @@ Learning-queue review additionally requires a GitHub login listed in
   bounded usage accounting.
 - `spider_usage_daily`: per-authenticated-user daily rendered-fallback usage
   and reserved-credit accounting.
+- `url_crawl_sessions`, `url_crawl_frontier`, `domain_urls`: account-attributed
+  resumable URL discovery, bounded frontier state, and dated path evidence.
 - `user_domains`: private account-to-domain inventory associations.
 - `ct_subdomains`, `domain_asns`, `domain_certificates`, `domain_whois`:
   structured public-intelligence records.

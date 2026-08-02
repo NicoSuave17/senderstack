@@ -5,7 +5,7 @@ export function senderStackOpenApi(origin: string) {
     openapi: "3.1.0",
     info: {
       title: "SenderStack API",
-      version: "2026-07-27",
+      version: "2026-08-02",
       description:
         "Run bounded public-domain intelligence scans and query SenderStack's first-party historical indexes.",
     },
@@ -13,6 +13,11 @@ export function senderStackOpenApi(origin: string) {
     security: [{ bearerAuth: [] }],
     tags: [
       { name: "Scans", description: "Create and advance domain scans." },
+      {
+        name: "URL inventories",
+        description:
+          "Build resumable, robots-aware inventories from public sitemaps, links, redirects, and route manifests.",
+      },
       {
         name: "History",
         description: "Query accumulated DNS, subdomain, analytics, and technology history.",
@@ -117,6 +122,99 @@ export function senderStackOpenApi(origin: string) {
           },
         },
       },
+      "/api/v1/url-crawls": {
+        post: {
+          operationId: "createUrlCrawl",
+          summary: "Create or resume a deep URL inventory",
+          description:
+            "The domain must already exist in the caller's SenderStack inventory. This separate crawl uses direct public HTTPS only, respects robots.txt, and never promises discovery of private or unlinked routes.",
+          tags: ["URL inventories"],
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  additionalProperties: false,
+                  required: ["domain"],
+                  properties: {
+                    domain: { type: "string", examples: ["example.com"] },
+                    maxPages: {
+                      type: "integer",
+                      minimum: 25,
+                      maximum: 1000,
+                      default: 500,
+                    },
+                    maxDepth: {
+                      type: "integer",
+                      minimum: 1,
+                      maximum: 12,
+                      default: 6,
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            "202": {
+              description: "URL crawl created or an active crawl returned.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/UrlCrawlEnvelope" },
+                },
+              },
+            },
+            "400": { $ref: "#/components/responses/BadRequest" },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "409": { description: "Run the standard domain scan first." },
+            "429": { $ref: "#/components/responses/RateLimited" },
+          },
+        },
+      },
+      "/api/v1/url-crawls/{crawlId}": {
+        get: {
+          operationId: "getUrlCrawl",
+          summary: "Read a URL inventory and its coverage",
+          tags: ["URL inventories"],
+          parameters: [{ $ref: "#/components/parameters/CrawlId" }],
+          responses: {
+            "200": {
+              description: "Saved URL evidence, dates, states, and crawl coverage.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/UrlCrawlEnvelope" },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "404": { $ref: "#/components/responses/NotFound" },
+            "429": { $ref: "#/components/responses/RateLimited" },
+          },
+        },
+      },
+      "/api/v1/url-crawls/{crawlId}/advance": {
+        post: {
+          operationId: "advanceUrlCrawl",
+          summary: "Process the next bounded URL crawl batch",
+          tags: ["URL inventories"],
+          parameters: [{ $ref: "#/components/parameters/CrawlId" }],
+          responses: {
+            "200": {
+              description: "The next batch completed.",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/UrlCrawlEnvelope" },
+                },
+              },
+            },
+            "401": { $ref: "#/components/responses/Unauthorized" },
+            "404": { $ref: "#/components/responses/NotFound" },
+            "409": { description: "Another batch is already processing." },
+            "429": { $ref: "#/components/responses/RateLimited" },
+          },
+        },
+      },
       "/api/v1/history": {
         get: {
           operationId: "queryHistory",
@@ -179,6 +277,12 @@ export function senderStackOpenApi(origin: string) {
         },
       },
       parameters: {
+        CrawlId: {
+          in: "path",
+          name: "crawlId",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
         ScanId: {
           in: "path",
           name: "scanId",
@@ -196,6 +300,22 @@ export function senderStackOpenApi(origin: string) {
               additionalProperties: true,
               description:
                 "Scan state. readyStages contains work that may be safely run next.",
+            },
+            links: {
+              type: "object",
+              additionalProperties: { type: "string", format: "uri" },
+            },
+          },
+        },
+        UrlCrawlEnvelope: {
+          type: "object",
+          required: ["data", "links"],
+          properties: {
+            data: {
+              type: "object",
+              additionalProperties: true,
+              description:
+                "Crawl session, explicit coverage limits, and dated URL records grouped by state.",
             },
             links: {
               type: "object",

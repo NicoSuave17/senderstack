@@ -29,6 +29,10 @@ than a data-enrichment source.
 - Spider-rendered evidence stores normalized URL templates, names, statuses,
   and field shapes only. Raw traffic, response bodies, cookie/token/header
   values, and literal payload values are discarded before stage persistence.
+- Deep URL inventory stores same-site URL paths and query-parameter names, not
+  sensitive query values. External redirects retain only the public host, path,
+  and parameter names; OAuth state and token-like values are discarded before
+  persistence.
 
 ## Zero-cost public sources
 
@@ -40,6 +44,7 @@ than a data-enrichment source.
 | HSTS preload API | Browser preload membership | 1 request |
 | SSL Labs public API | Cached certificate and TLS grade only; never starts a new scan | 1 cache-only request |
 | Public HTTPS site | Initial HTML, forms, headers, cookies, robots, sitemap, favicon, public paths, up to three representative same-site pages, bounded JavaScript dependency traversal, and public OpenAPI/Swagger documents | HTTPS only; 3 representative pages; 16 JS resources; 2 MB JS total; import depth 2; 6 API-document requests |
+| SenderStack deep URL inventory | Separate direct-HTTPS crawl of robots rules, recursively nested sitemap indexes, same-site links, form actions, canonical/alternate URLs, JSON-LD URLs, meta refreshes, redirects, and public framework route manifests | Free and user-triggered; robots-aware; 500 verified pages and depth 6 by default; 1,000 pages, depth 12, 50 sitemap documents, and 5,000 candidates maximum |
 | Spider.cloud `/v1/unblocker` | One JavaScript-rendered homepage only after direct access is classified as blocked; normalized browser network and request-shape evidence | Optional metered fallback; 1 page; 24-hour cache; 100 credits ($0.01) per run/page; no retry; authenticated daily quota |
 | Wayback CDX | Historical URLs observed by the public archive | 200 collapsed URLs |
 | npm, PyPI, RubyGems, Docker Hub, Maven Central | Exact registry metadata that links back to the scanned domain | 1 exact query per registry |
@@ -67,6 +72,7 @@ than a data-enrichment source.
 | Structured API surface | HTML forms plus AST analysis of `fetch`, Axios instances, XMLHttpRequest, GraphQL clients, WebSocket, server-sent events, source-map source, and public OpenAPI/Swagger JSON or YAML | Confirmed for published forms/schemas; strong for static calls; indicative for unattached endpoint strings |
 | Rendered network | Browser-observed public request URL templates, methods, response status/content type, resource type, header names, query names, and top-level body field names | Confirmed rendered-page observation; values and response bodies are discarded; one-page coverage only |
 | Representative pages | Homepage links and sitemap URLs are ranked for distinct pricing, authentication, product, solution, documentation, content, and company page templates | Confirmed static page evidence; same input/final-site hosts only; 3 additional pages |
+| Deep URL inventory | Dated paths classified as live, redirect, protected/blocked, historical-only, discovered, route pattern, not found, soft 404, or failed; every row retains sources and crawl depth | Confirmed after direct GET; strong/indicative while unverified; `complete` means the known frontier was exhausted within stated limits, never that every private or unlinked route is known |
 | Shared provider registry | Signal-specific aliases across DNS, structured metadata, script URLs, JavaScript bodies, cookies, and embedded resources | Confidence is assigned per evidence clause; exact hostname boundaries are enforced |
 | Favicon hash | Local Shodan-compatible MurmurHash3 value | Confirmed local fingerprint; no paid reverse lookup |
 | Wayback | Public archive URLs and sensitive historical paths | Confirmed archive observation, not current exposure |
@@ -83,8 +89,10 @@ than a data-enrichment source.
 
 ## First-party historical indexes
 
-The `passive_dns`, `subdomain_index`, `analytics_ids`, and `tech_detections`
-tables start empty and grow only from exact observations made by SenderStack.
+The `passive_dns`, `subdomain_index`, `analytics_ids`, `tech_detections`, and
+`domain_urls` tables start empty and grow only from exact observations made by
+SenderStack. `url_crawl_sessions` and `url_crawl_frontier` retain resumable
+coverage and discovery work separately from the ordinary scan stages.
 Stage-level DNS and hostname rows are committed in the same D1 batch as the
 stage snapshot, so a failed stage cannot leave partial history. Completed scans
 then update analytics and technology indexes in the same batch as the durable
@@ -201,7 +209,12 @@ use.
   submits a form, performs GraphQL introspection, or guesses payload values.
 - Representative pages are selected deterministically from public homepage
   links and the root sitemap. They improve template diversity but are not a
-  complete site crawl.
+  complete site crawl. The separate deep URL inventory broadens coverage with
+  sitemap recursion, breadth-first links, and route manifests, but it still
+  cannot discover private, authenticated, role-gated, feature-flagged,
+  geographically conditional, orphaned, or purely server-side routes. A source
+  may also block direct HTTPS even when a browser can render it; the deep crawl
+  does not spend Spider credits to bypass that block.
 - OPENPGPKEY and arbitrary DKIM selectors cannot be enumerated from a domain
   alone.
 - GHunt depends on undocumented Google surfaces that can change, rate-limit, or

@@ -8,7 +8,7 @@ export function apiJson(
   const headers = new Headers(init.headers);
   headers.set("cache-control", "no-store");
   headers.set("content-type", "application/json");
-  headers.set("x-senderstack-api-version", "2026-07-27");
+  headers.set("x-senderstack-api-version", "2026-08-02");
   return Response.json(value, { ...init, headers });
 }
 

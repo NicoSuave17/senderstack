@@ -446,6 +446,93 @@ async function initializeSchema(): Promise<void> {
       "CREATE INDEX IF NOT EXISTS tech_detections_domain_idx ON tech_detections(domain)",
     ),
     d1.prepare(`
+      CREATE TABLE IF NOT EXISTS url_crawl_sessions (
+        id TEXT PRIMARY KEY NOT NULL,
+        domain_id TEXT NOT NULL,
+        domain TEXT NOT NULL,
+        user_id TEXT,
+        api_key_id TEXT,
+        status TEXT NOT NULL DEFAULT 'running',
+        max_pages INTEGER NOT NULL,
+        max_depth INTEGER NOT NULL,
+        pages_processed INTEGER NOT NULL DEFAULT 0,
+        urls_discovered INTEGER NOT NULL DEFAULT 0,
+        sitemap_documents_processed INTEGER NOT NULL DEFAULT 0,
+        blocked_count INTEGER NOT NULL DEFAULT 0,
+        error_count INTEGER NOT NULL DEFAULT 0,
+        allowed_hosts_json TEXT NOT NULL DEFAULT '[]',
+        robots_rules_json TEXT NOT NULL DEFAULT '[]',
+        baseline_json TEXT,
+        limit_reason TEXT,
+        error TEXT,
+        started_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        completed_at INTEGER,
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS url_crawl_frontier (
+        crawl_id TEXT NOT NULL,
+        url_hash TEXT NOT NULL,
+        url TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        depth INTEGER NOT NULL,
+        priority INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'queued',
+        discovery_sources_json TEXT NOT NULL DEFAULT '[]',
+        discovered_from TEXT,
+        created_at INTEGER NOT NULL,
+        processed_at INTEGER,
+        error TEXT,
+        PRIMARY KEY (crawl_id, url_hash),
+        FOREIGN KEY (crawl_id) REFERENCES url_crawl_sessions(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(`
+      CREATE TABLE IF NOT EXISTS domain_urls (
+        domain_id TEXT NOT NULL,
+        url_hash TEXT NOT NULL,
+        url TEXT NOT NULL,
+        normalized_path TEXT NOT NULL,
+        state TEXT NOT NULL,
+        status_code INTEGER,
+        content_type TEXT,
+        title TEXT,
+        canonical_url TEXT,
+        redirect_url TEXT,
+        discovery_sources_json TEXT NOT NULL DEFAULT '[]',
+        discovered_from TEXT,
+        crawl_depth INTEGER NOT NULL DEFAULT 0,
+        confidence TEXT NOT NULL DEFAULT 'indicative',
+        historical INTEGER NOT NULL DEFAULT 0,
+        first_seen_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL,
+        last_checked_at INTEGER,
+        last_crawl_id TEXT,
+        PRIMARY KEY (domain_id, url_hash),
+        FOREIGN KEY (domain_id) REFERENCES domains(id) ON DELETE CASCADE
+      )
+    `),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS url_crawl_sessions_domain_started_idx ON url_crawl_sessions(domain_id, started_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS url_crawl_sessions_user_started_idx ON url_crawl_sessions(user_id, started_at)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS url_crawl_frontier_queue_idx ON url_crawl_frontier(crawl_id, status, priority, depth)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_urls_domain_state_idx ON domain_urls(domain_id, state)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_urls_domain_path_idx ON domain_urls(domain_id, normalized_path)",
+    ),
+    d1.prepare(
+      "CREATE INDEX IF NOT EXISTS domain_urls_last_checked_idx ON domain_urls(last_checked_at)",
+    ),
+    d1.prepare(`
       CREATE TABLE IF NOT EXISTS ghunt_email_lookups (
         id TEXT PRIMARY KEY NOT NULL,
         email TEXT NOT NULL,
@@ -526,4 +613,20 @@ async function initializeSchema(): Promise<void> {
       .prepare(`ALTER TABLE recon_scans ADD COLUMN ${name} ${type}`)
       .run();
   }
+
+  // Older development builds retained full external redirect query strings.
+  // Query values can contain transient OAuth state, so remove them before any
+  // row is read. New URL crawls persist parameter names only.
+  await d1
+    .prepare(
+      `
+        UPDATE domain_urls
+        SET redirect_url = substr(redirect_url, 1, instr(redirect_url, '?') - 1)
+        WHERE
+          redirect_url IS NOT NULL
+          AND instr(redirect_url, '?') > 0
+          AND instr(redirect_url, '={value}') = 0
+      `,
+    )
+    .run();
 }

@@ -115,6 +115,61 @@ server.registerTool(
 );
 
 server.registerTool(
+  "inventory_urls",
+  {
+    title: "Inventory website URLs",
+    description:
+      "Build or resume a robots-aware deep inventory of public website paths from sitemaps, links, redirects, structured data, and route manifests. The standard domain scan must be completed first.",
+    inputSchema: {
+      domain: z.string().min(1).max(253),
+      maxDepth: z.number().int().min(1).max(12).default(6),
+      maxPages: z.number().int().min(25).max(1000).default(500),
+      timeoutSeconds: z
+        .number()
+        .int()
+        .min(60)
+        .max(900)
+        .default(600)
+        .describe("Maximum time to advance the resumable crawl before returning partial state."),
+    },
+    outputSchema: {
+      coverage: z.unknown().nullable(),
+      crawlId: z.string(),
+      domain: z.string(),
+      records: z.array(z.unknown()),
+      status: z.string(),
+    },
+    annotations: {
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+      readOnlyHint: false,
+    },
+  },
+  async ({ domain, maxDepth, maxPages, timeoutSeconds }) =>
+    toolResult(async () => {
+      const created = await apiRequest("/api/v1/url-crawls", {
+        body: JSON.stringify({ domain, maxDepth, maxPages }),
+        method: "POST",
+      });
+      let inventory = objectProperty(created, "data");
+      const initialSession = objectProperty(inventory, "session");
+      const crawlId = stringProperty(initialSession, "crawlId");
+      if (!crawlId) throw new Error("SenderStack did not return a URL crawl ID.");
+      const deadline = Date.now() + timeoutSeconds * 1_000;
+
+      while (urlCrawlActive(inventory) && Date.now() < deadline) {
+        const advanced = await apiRequest(
+          `/api/v1/url-crawls/${encodeURIComponent(crawlId)}/advance`,
+          { method: "POST" },
+        );
+        inventory = objectProperty(advanced, "data");
+      }
+      return urlInventoryOutput(inventory, crawlId, domain);
+    }),
+);
+
+server.registerTool(
   "query_history",
   {
     title: "Query intelligence history",
@@ -211,6 +266,23 @@ function scanOutput(scan) {
     result: Reflect.get(scan, "result") ?? null,
     scanId,
     status,
+  };
+}
+
+function urlCrawlActive(inventory) {
+  const session = objectProperty(inventory, "session");
+  return stringProperty(session, "status") === "running";
+}
+
+function urlInventoryOutput(inventory, crawlId, domain) {
+  const session = objectProperty(inventory, "session");
+  const records = Reflect.get(inventory, "records");
+  return {
+    coverage: Reflect.get(inventory, "coverage") ?? null,
+    crawlId,
+    domain,
+    records: Array.isArray(records) ? records : [],
+    status: stringProperty(session, "status") ?? "unknown",
   };
 }
 

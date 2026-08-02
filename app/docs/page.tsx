@@ -12,6 +12,15 @@ const CURL_CREATE = `curl -X POST "$SENDERSTACK_URL/api/v1/scans" \\
   -H "Content-Type: application/json" \\
   -d '{"domain":"example.com"}'`;
 
+const CURL_URL_CRAWL = `curl -X POST "$SENDERSTACK_URL/api/v1/url-crawls" \\
+  -H "Authorization: Bearer $SENDERSTACK_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"domain":"example.com","maxPages":500,"maxDepth":6}'
+
+# Repeat the returned advance URL until status is complete or limit-reached.
+curl -X POST "$SENDERSTACK_URL/api/v1/url-crawls/{crawlId}/advance" \\
+  -H "Authorization: Bearer $SENDERSTACK_API_KEY"`;
+
 const TYPESCRIPT_HISTORY = `const response = await fetch(
   \`\${baseUrl}/api/v1/history?domain=example.com\`,
   { headers: { Authorization: \`Bearer \${apiKey}\` } },
@@ -65,6 +74,7 @@ export default function ApiDocsPage() {
           <a href="#quickstart">Quickstart</a>
           <a href="#ghunt-bridge">GHunt bridge</a>
           <a href="#scan-workflow">Scan workflow</a>
+          <a href="#url-inventory">URL inventory</a>
           <a href="#endpoints">Endpoints</a>
           <a href="#limits">Limits</a>
           <a href="#agents">Claude Code &amp; Codex</a>
@@ -74,7 +84,7 @@ export default function ApiDocsPage() {
           <section className="docs-hero">
             <p className="eyebrow">
               <span className="eyebrow-dot" aria-hidden="true" />
-              SenderStack API · 2026-07-27
+              SenderStack API · 2026-08-02
             </p>
             <h1>Public domain intelligence plus local GHunt email lookup.</h1>
             <p>
@@ -195,12 +205,48 @@ export default function ApiDocsPage() {
                 text="Run one dependency-ready scan stage."
               />
               <Endpoint
+                method="POST"
+                path="/api/v1/url-crawls"
+                text="Create or resume a robots-aware deep URL inventory."
+              />
+              <Endpoint
+                method="GET"
+                path="/api/v1/url-crawls/{crawlId}"
+                text="Read URL records, states, dates, provenance, and coverage."
+              />
+              <Endpoint
+                method="POST"
+                path="/api/v1/url-crawls/{crawlId}/advance"
+                text="Process the next bounded, resumable crawl batch."
+              />
+              <Endpoint
                 method="GET"
                 path="/api/v1/history"
                 text="Query first-party historical intelligence and saved changes."
               />
             </div>
             <CodeBlock value={TYPESCRIPT_HISTORY} />
+          </section>
+
+          <section className="docs-section" id="url-inventory">
+            <p className="section-kicker">Deep URL inventory</p>
+            <h2>Discover public paths without pretending the web is enumerable</h2>
+            <p>
+              Run the normal domain scan first, then create a separate URL crawl.
+              SenderStack recursively parses robots-declared and common sitemap
+              indexes, follows same-site HTML links and form actions, reads
+              canonicals, alternates, structured data, redirects, and public
+              framework route manifests, and verifies candidates over HTTPS.
+            </p>
+            <CodeBlock value={CURL_URL_CRAWL} />
+            <p className="docs-source-note">
+              The crawler respects <code>robots.txt</code>, deduplicates query
+              value variants into path templates, detects soft 404s, stores
+              first-seen, last-seen, and last-checked dates, and uses no paid
+              rendered-page provider. A completed status means the discovered
+              frontier was exhausted within the stated depth and page limits;
+              it is not proof that private or unlinked paths do not exist.
+            </p>
           </section>
 
           <section className="docs-section" id="limits">
@@ -223,6 +269,10 @@ export default function ApiDocsPage() {
                 <strong>4</strong>
                 <span>recommended concurrent stages</span>
               </div>
+              <div>
+                <strong>500</strong>
+                <span>default verified URL pages</span>
+              </div>
             </div>
             <p>
               A <code>429</code> response includes <code>Retry-After</code>.
@@ -236,9 +286,9 @@ export default function ApiDocsPage() {
             <p>
               The OpenAPI document can generate conventional clients. The
               included local MCP adapter drives SenderStack&apos;s staged API
-              and presents domain scans, saved scan reads, and history queries
-              as agent tools while keeping the API key in an environment
-              variable. GHunt email lookup stays in the browser because its
+              and presents domain scans, deep URL inventories, saved scan reads,
+              and history queries as agent tools while keeping the API key in an
+              environment variable. GHunt email lookup stays in the browser because its
               authenticated bridge is local to the user&apos;s device.
             </p>
             <CodeBlock

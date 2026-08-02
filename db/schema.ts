@@ -500,6 +500,114 @@ export const techDetections = sqliteTable(
   ],
 );
 
+export const urlCrawlSessions = sqliteTable(
+  "url_crawl_sessions",
+  {
+    id: text("id").primaryKey(),
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    domain: text("domain").notNull(),
+    userId: text("user_id"),
+    apiKeyId: text("api_key_id"),
+    status: text("status").notNull().default("running"),
+    maxPages: integer("max_pages").notNull(),
+    maxDepth: integer("max_depth").notNull(),
+    pagesProcessed: integer("pages_processed").notNull().default(0),
+    urlsDiscovered: integer("urls_discovered").notNull().default(0),
+    sitemapDocumentsProcessed: integer("sitemap_documents_processed")
+      .notNull()
+      .default(0),
+    blockedCount: integer("blocked_count").notNull().default(0),
+    errorCount: integer("error_count").notNull().default(0),
+    allowedHostsJson: text("allowed_hosts_json").notNull().default("[]"),
+    robotsRulesJson: text("robots_rules_json").notNull().default("[]"),
+    baselineJson: text("baseline_json"),
+    limitReason: text("limit_reason"),
+    error: text("error"),
+    startedAt: integer("started_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    completedAt: integer("completed_at"),
+  },
+  (table) => [
+    index("url_crawl_sessions_domain_started_idx").on(
+      table.domainId,
+      table.startedAt,
+    ),
+    index("url_crawl_sessions_user_started_idx").on(
+      table.userId,
+      table.startedAt,
+    ),
+  ],
+);
+
+export const urlCrawlFrontier = sqliteTable(
+  "url_crawl_frontier",
+  {
+    crawlId: text("crawl_id")
+      .notNull()
+      .references(() => urlCrawlSessions.id, { onDelete: "cascade" }),
+    urlHash: text("url_hash").notNull(),
+    url: text("url").notNull(),
+    kind: text("kind").notNull(),
+    depth: integer("depth").notNull(),
+    priority: integer("priority").notNull(),
+    status: text("status").notNull().default("queued"),
+    discoverySourcesJson: text("discovery_sources_json").notNull().default("[]"),
+    discoveredFrom: text("discovered_from"),
+    createdAt: integer("created_at").notNull(),
+    processedAt: integer("processed_at"),
+    error: text("error"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.crawlId, table.urlHash] }),
+    index("url_crawl_frontier_queue_idx").on(
+      table.crawlId,
+      table.status,
+      table.priority,
+      table.depth,
+    ),
+  ],
+);
+
+export const domainUrls = sqliteTable(
+  "domain_urls",
+  {
+    domainId: text("domain_id")
+      .notNull()
+      .references(() => domains.id, { onDelete: "cascade" }),
+    urlHash: text("url_hash").notNull(),
+    url: text("url").notNull(),
+    normalizedPath: text("normalized_path").notNull(),
+    state: text("state").notNull(),
+    statusCode: integer("status_code"),
+    contentType: text("content_type"),
+    title: text("title"),
+    canonicalUrl: text("canonical_url"),
+    redirectUrl: text("redirect_url"),
+    discoverySourcesJson: text("discovery_sources_json").notNull().default("[]"),
+    discoveredFrom: text("discovered_from"),
+    crawlDepth: integer("crawl_depth").notNull().default(0),
+    confidence: text("confidence").notNull().default("indicative"),
+    historical: integer("historical", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    firstSeenAt: integer("first_seen_at").notNull(),
+    lastSeenAt: integer("last_seen_at").notNull(),
+    lastCheckedAt: integer("last_checked_at"),
+    lastCrawlId: text("last_crawl_id"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.domainId, table.urlHash] }),
+    index("domain_urls_domain_state_idx").on(table.domainId, table.state),
+    index("domain_urls_domain_path_idx").on(
+      table.domainId,
+      table.normalizedPath,
+    ),
+    index("domain_urls_last_checked_idx").on(table.lastCheckedAt),
+  ],
+);
+
 export const ghuntEmailLookups = sqliteTable(
   "ghunt_email_lookups",
   {

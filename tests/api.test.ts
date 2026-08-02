@@ -83,6 +83,9 @@ test("publishes a versioned OpenAPI contract for every public endpoint", () => {
   assert.ok(spec.paths["/api/v1/scans"]);
   assert.ok(spec.paths["/api/v1/scans/{scanId}"]);
   assert.ok(spec.paths["/api/v1/scans/{scanId}/stages/{stage}"]);
+  assert.ok(spec.paths["/api/v1/url-crawls"]);
+  assert.ok(spec.paths["/api/v1/url-crawls/{crawlId}"]);
+  assert.ok(spec.paths["/api/v1/url-crawls/{crawlId}/advance"]);
   assert.ok(spec.paths["/api/v1/history"]);
   const domainInput =
     spec.paths["/api/v1/scans"].post.requestBody.content["application/json"]

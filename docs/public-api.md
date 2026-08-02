@@ -56,6 +56,9 @@ The public API is versioned under `/api/v1`:
 - `POST /api/v1/scans`
 - `GET /api/v1/scans/{scanId}`
 - `POST /api/v1/scans/{scanId}/stages/{stage}`
+- `POST /api/v1/url-crawls`
+- `GET /api/v1/url-crawls/{crawlId}`
+- `POST /api/v1/url-crawls/{crawlId}/advance`
 - `GET /api/v1/history`
 
 Authentication is `Authorization: Bearer <SenderStack API key>`.
@@ -78,6 +81,21 @@ Every successful domain stage response contains the scan&apos;s latest status,
 Clients should consume that response directly instead of requiring a redundant
 status read.
 
+Deep URL inventory is intentionally separate from the normal domain scan. A
+client creates or resumes a crawl with `POST /api/v1/url-crawls`, advances one
+bounded batch at a time, and reads the accumulated inventory by crawl ID. The
+default run verifies at most 500 pages to depth 6; the hard limits are 1,000
+verified pages, depth 12, 50 sitemap documents, and 5,000 discovered
+candidates. The crawler uses direct public HTTPS only, follows robots rules,
+does not execute JavaScript or submit forms, and never spends Spider credits.
+
+URL records include state, HTTP status, title, content type, redirect or
+canonical destination, source provenance, crawl depth, first-seen,
+last-seen, and last-checked dates. External redirect query values and sensitive
+same-site query values are not stored. A completed crawl means the known public
+frontier was exhausted within the declared limits; it is not a claim that
+private, unlinked, or undisclosed paths do not exist.
+
 Default per-key limits:
 
 - 120 requests per minute;
@@ -96,6 +114,8 @@ official TypeScript SDK. It exposes:
 
 - `scan_domain`: creates and fully orchestrates a staged scan;
 - `get_scan`: reads an account-owned scan; and
+- `inventory_urls`: creates or resumes a deep URL crawl and advances it until
+  completion, its page limit, or the caller&apos;s timeout;
 - `query_history`: queries first-party history.
 
 The adapter reads `SENDERSTACK_API_KEY` and `SENDERSTACK_URL` from its process
@@ -149,12 +169,14 @@ Never commit the GitHub client secret or generated SenderStack API keys.
    `ADMIN_GITHUB_LOGINS` to the production runtime. If rendered fallback is
    enabled, add secret `SPIDER_API_KEY` and confirm the daily limit.
 3. Apply pending D1 migrations through
-   `drizzle/0008_foamy_ultron.sql`.
+   `drizzle/0009_cloudy_jean_grey.sql`.
 4. Run the production build and migration verification.
 5. Confirm GitHub sign-in, sign-out, key creation, key revocation, and account
    inventory isolation in production.
-6. Run one authenticated production domain scan, one email lookup, and one
-   history query. Confirm the email report names the sources actually checked.
+6. Run one authenticated production domain scan, one deep URL crawl, one email
+   lookup, and one history query. Confirm the URL report exposes its limits and
+   dates, and that external redirect URLs contain no literal query values.
+   Confirm the email report names the sources actually checked.
 7. Confirm `/docs`, `/openapi.json`, `/api/health`, and the browser console.
 8. Obtain explicit approval before changing the Sites access policy from
    owner-only to public.

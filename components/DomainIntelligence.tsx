@@ -27,6 +27,7 @@ import {
   summarizeDnsCoverage,
   summarizeScriptHosts,
 } from "@/lib/reporting";
+import { UrlInventoryPanel } from "./UrlInventoryPanel";
 
 type SectionId =
   | "technologies"
@@ -351,7 +352,7 @@ export function DomainIntelligence({
               />
             ) : null}
             {activeSection === "website" ? (
-              <WebsitePanel result={result} />
+              <WebsitePanel domain={domain.name} result={result} />
             ) : null}
             {activeSection === "infrastructure" ? (
               <InfrastructurePanel result={current} />
@@ -1286,7 +1287,13 @@ function PassiveDnsDisclosure({ result }: { result: ReconResult }) {
   );
 }
 
-function WebsitePanel({ result }: { result: ReconResult | null }) {
+function WebsitePanel({
+  domain,
+  result,
+}: {
+  domain: string;
+  result: ReconResult | null;
+}) {
   const website = result?.website;
   const web =
     result && result.schemaVersion >= 4 ? result.publicIntelligence.web : null;
@@ -1312,6 +1319,7 @@ function WebsitePanel({ result }: { result: ReconResult | null }) {
         title="The website’s observable behavior"
         why="Redirects, scripts, APIs, headers, cookies, and archived paths help explain how the public product is assembled and how it has changed."
       />
+      <UrlInventoryPanel domain={domain} />
       {website ? (
         <div className="website-summary">
           <dl className="detail-grid">
